@@ -734,56 +734,44 @@ def _fetch_top_volume_growers(days: int, limit: int, array_name: Optional[str]) 
     """
     Rank volumes by used-capacity delta over the trailing window.
 
-    For each (array, volume) we take the earliest snapshot inside the window
-    (ROW_NUMBER) and join it to the current value in volumes_cache. Positive
-    delta = growth, negative = decline. Single batched query — no per-volume fan-out.
+    For each current volume (volumes_cache) we look up its earliest snapshot inside
+    the window and compare used capacity. Positive delta = growth, negative = decline.
+
+    The earliest snapshot is found with a per-volume MIN(collected_at) lookup, which
+    both engines answer from the (array_name, volume_name, collected_at) index — a
+    few index probes per volume. The previous ROW_NUMBER() OVER (PARTITION BY ...)
+    numbered every row in the window (~120 M per 30 days) and timed out on SQL
+    Server and Postgres alike. Same result: volumes with no sample in the window
+    are skipped, as before.
     """
-    array_filter = " AND array_name = ?" if array_name else ""
-    hist_params = [days] + ([array_name] if array_name else [])
+    cur_filter = " WHERE c.array_name = ?" if array_name else ""
+    params = (days,) + ((array_name,) if array_name else ())
 
     with get_db_cursor() as cursor:
         cursor.execute(
             f"""
-            WITH ranked AS (
-                SELECT
-                    array_name, vendor, volume_name, used, size, collected_at,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY array_name, volume_name
-                        ORDER BY collected_at ASC
-                    ) AS rn
-                FROM {SCHEMA}.volumes_history WITH (NOLOCK)
-                WHERE collected_at >= DATEADD(DAY, -?, GETDATE())
-                {array_filter}
-            )
-            SELECT array_name, vendor, volume_name, used, size, collected_at
-            FROM ranked
-            WHERE rn = 1
-            """,
-            tuple(hist_params),
-        )
-        start_rows = rows_to_dicts(cursor, cursor.fetchall())
-
-    start_by_key = {(r["array_name"], r["volume_name"]): r for r in start_rows}
-
-    cur_filter = " WHERE array_name = ?" if array_name else ""
-    cur_params = (array_name,) if array_name else ()
-    with get_db_cursor() as cursor:
-        cursor.execute(
-            f"""
-            SELECT array_name, vendor, volume_name, size, used
-            FROM {SCHEMA}.volumes_cache WITH (NOLOCK)
+            SELECT c.array_name, c.vendor, c.volume_name, c.used,
+                   h.used AS start_used, h.collected_at AS start_at
+            FROM {SCHEMA}.volumes_cache c WITH (NOLOCK)
+            CROSS APPLY (
+                SELECT TOP 1 vh.used, vh.collected_at
+                FROM {SCHEMA}.volumes_history vh WITH (NOLOCK)
+                WHERE vh.array_name = c.array_name AND vh.volume_name = c.volume_name
+                  AND vh.collected_at = (
+                      SELECT MIN(v2.collected_at)
+                      FROM {SCHEMA}.volumes_history v2 WITH (NOLOCK)
+                      WHERE v2.array_name = c.array_name AND v2.volume_name = c.volume_name
+                        AND v2.collected_at >= DATEADD(DAY, -?, GETDATE()))
+            ) h
             {cur_filter}
             """,
-            cur_params,
+            params,
         )
-        current_rows = rows_to_dicts(cursor, cursor.fetchall())
+        rows = rows_to_dicts(cursor, cursor.fetchall())
 
     out: List[dict] = []
-    for cur in current_rows:
-        key = (cur["array_name"], cur["volume_name"])
-        start = start_by_key.get(key)
-        if not start:
-            continue  # no history sample in window — skip
+    for cur in rows:
+        start = {"used": cur.get("start_used"), "collected_at": cur.get("start_at")}
         start_used = float(start.get("used") or 0)
         cur_used = float(cur.get("used") or 0)
         delta = cur_used - start_used
