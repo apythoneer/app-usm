@@ -194,7 +194,10 @@ def build_scheduler() -> AsyncIOScheduler:
     from app.services.keepass import prefetch_credentials
     registered_vendors = {v for v, _, _ in CollectorRegistry.all_registered()}
     seen_keys = set()
-    keys = [settings.sql_cred_key]
+    # The database login for the engine in use (DB_ENGINE=postgres: the Postgres login;
+    # the SQL Server secret isn't fetched at all then).
+    keys = [settings.pg_cred_key if settings.db_engine.lower().startswith("postgres") and settings.pg_cred_key
+            else settings.sql_cred_key]
     for arr in arrays:
         if not arr.enabled:
             continue

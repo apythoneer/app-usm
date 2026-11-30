@@ -113,14 +113,32 @@ def physical_name(table: str) -> str:
     return f"{settings.pg_table_prefix}{table}"
 
 
+# ORBITS' own tables and views. An UNQUALIFIED reference to one of these (LLM-written SQL
+# often omits the schema) is mapped to ORBITS' physical object; otherwise it would resolve
+# through the login's search_path to the shared `stormart` schema, which holds other
+# teams' tables and stale copies of ours.
+ORBITS_OBJECTS = frozenset({
+    "app_settings", "chat_intent_examples", "chat_log", "daily_stats", "hardware_inventory",
+    "host_groups_cache", "hosts_cache", "managed_arrays", "messages", "metrics_current",
+    "metrics_history", "protection_groups_cache", "usm_dictionary", "volumes_cache", "volumes_history",
+    "vw_cms_app_to_server", "vw_cms_app_to_database", "vw_cms_database_to_server",
+    "vw_cms_app_to_database_to_server", "vw_cms_server_to_cluster", "vw_cms_vm_to_host",
+    "vw_cms_server_to_backups", "vw_cms_array_to_app_db", "vw_cms_switch_to_host_app_db",
+})
+
+_CTE_NAMES: "threading.local" = threading.local()
+
+
 def _rewrite(node: exp.Expression) -> exp.Expression:
-    # Schemas: dbo -> shared source schema; ours (DB_SCHEMA, or a hard-coded USM) ->
-    # the physical schema + prefix (interim layout: stormart."orbits_dev__x").
+    # Schemas: dbo -> shared source schema; ours (DB_SCHEMA, or a hard-coded USM, or an
+    # unqualified ORBITS object) -> the physical schema + prefix (stormart."orbits_dev__x").
     if isinstance(node, exp.Table):
         db = node.db or ""
+        unqualified_ours = (not db and node.name.lower() in ORBITS_OBJECTS
+                            and node.name.lower() not in getattr(_CTE_NAMES, "names", ()))
         if db.lower() == "dbo":
             node.set("db", exp.to_identifier(settings.pg_source_schema))
-        elif db.lower() == settings.db_schema.lower() or db.upper() == "USM":
+        elif unqualified_ours or db.lower() == settings.db_schema.lower() or db.upper() == "USM":
             node.set("db", exp.to_identifier(physical_schema()))
             if settings.pg_table_prefix:
                 original = node.name
@@ -181,15 +199,38 @@ def _rewrite(node: exp.Expression) -> exp.Expression:
                 row.set("expressions", vals)
         return node
 
-    # 'literal' + x  ->  'literal' || x
-    if isinstance(node, exp.Add) and (
-        (isinstance(node.left, exp.Literal) and node.left.is_string)
-        or (isinstance(node.right, exp.Literal) and node.right.is_string)
-        or isinstance(node.left, exp.DPipe) or isinstance(node.right, exp.DPipe)
-    ):
-        return exp.DPipe(this=node.left, expression=node.right, safe=True)
-
     return node
+
+
+_TEXT_TYPES = {exp.DataType.Type.VARCHAR, exp.DataType.Type.NVARCHAR, exp.DataType.Type.CHAR,
+               exp.DataType.Type.NCHAR, exp.DataType.Type.TEXT}
+
+
+def _is_text(node: Any) -> bool:
+    """Something T-SQL's + would treat as text: a string literal, N'...', a cast to a text
+    type, or an already-converted || chain."""
+    if isinstance(node, exp.Literal) and node.is_string:
+        return True
+    if isinstance(node, (exp.National, exp.DPipe, exp.Concat)):
+        return True
+    if isinstance(node, exp.Cast) and node.to is not None and node.to.this in _TEXT_TYPES:
+        return True
+    if isinstance(node, exp.Paren):
+        return _is_text(node.this)
+    return False
+
+
+def _fix_concat(tree: exp.Expression) -> exp.Expression:
+    """T-SQL joins text with +; Postgres needs ||. Convert every + that has a text side,
+    innermost first, so whole chains ('%' + name + '%', a + ' (' + b + ')') convert.
+    (A separate pass: sqlglot's transform doesn't revisit a replaced node's children.)
+    Column + column with no text literal anywhere can't be told apart from arithmetic;
+    write CONCAT() in code for that."""
+    adds = list(tree.find_all(exp.Add))
+    for node in reversed(adds):  # find_all is top-down; reversed handles children first
+        if _is_text(node.left) or _is_text(node.right):
+            node.replace(exp.DPipe(this=node.left.copy(), expression=node.right.copy(), safe=True))
+    return tree
 
 
 def _placeholders_to_sentinel(node: exp.Expression) -> exp.Expression:
@@ -220,7 +261,13 @@ def translate(sql: str) -> Translated:
             # sqlglot couldn't model it (IF/BEGIN/DECLARE/procedural T-SQL): refuse
             # rather than send something half-translated.
             raise UntranslatableSQL(f"procedural T-SQL needs a hand port: {sql[:200]!r}")
-        tree = tree.transform(_rewrite)
+        # CTE names look like unqualified tables; don't map them to ORBITS objects.
+        _CTE_NAMES.names = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
+        try:
+            tree = tree.transform(_rewrite)
+        finally:
+            _CTE_NAMES.names = ()
+        tree = _fix_concat(tree)
         tree = tree.transform(_placeholders_to_sentinel)
         parts.append(tree.sql(dialect="postgres", identify=True))
     pg = ";\n".join(parts)
@@ -291,8 +338,9 @@ def reset_pool() -> None:
 class PgCursor:
     """pyodbc-shaped cursor over a psycopg cursor."""
 
-    def __init__(self, raw):
+    def __init__(self, raw, connection: "PgConnection" = None):
         self._c = raw
+        self.connection = connection  # pyodbc attribute: callers set connection.timeout
         self.fast_executemany = False  # accepted for pyodbc compatibility; psycopg pipelines anyway
 
     @staticmethod
@@ -353,10 +401,24 @@ class PgConnection:
     def __init__(self, pool):
         self._pool = pool
         self._conn = pool.getconn()
-        self.timeout = settings.db_query_timeout  # pyodbc attribute; statement_timeout is set per pool
+        self._timeout = settings.db_query_timeout  # the pool's statement_timeout
+
+    @property
+    def timeout(self) -> int:
+        return self._timeout
+
+    @timeout.setter
+    def timeout(self, seconds: int) -> None:
+        """pyodbc's per-connection query timeout. On Postgres: SET LOCAL statement_timeout,
+        which lasts until this transaction ends (commit/rollback in get_db_cursor), so the
+        pooled connection goes back with the pool default. The chatbot uses this to cap
+        LLM-written SQL at CHAT_QUERY_TIMEOUT."""
+        self._timeout = int(seconds)
+        if seconds and self._conn is not None:
+            self._conn.execute(f"SET LOCAL statement_timeout = {max(1, int(seconds)) * 1000}")
 
     def cursor(self) -> PgCursor:
-        return PgCursor(self._conn.cursor())
+        return PgCursor(self._conn.cursor(), self)
 
     def commit(self) -> None:
         self._conn.commit()

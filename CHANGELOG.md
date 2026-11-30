@@ -213,6 +213,31 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `cvlt_backupjobsummary` INSERT must upsert on `job_id`; flagged for PJ.)
 
 ### Fixed
+- **Storage AI on Postgres** (found while auditing the AI features after dev moved):
+  - **Text-to-SQL was rejected on Postgres.** The safety filter only allowed schema `USM`,
+    and the model correctly writes `orbits_dev`. It now allows the configured `DB_SCHEMA` too.
+  - **The safety filter now checks unqualified tables.** It used to check table names only
+    when a schema was given. An unqualified name resolves to the login's default schema:
+    `dbo` on SQL Server, and on Postgres the shared `stormart` schema with other teams'
+    tables, including personal data. Every table must now be on the allow-list. The
+    translator also maps unqualified ORBITS names to ORBITS' own tables, never the stale
+    `stormart` copies.
+  - **The 10 s cap on LLM-written SQL (`CHAT_QUERY_TIMEOUT`) was silently ignored on
+    Postgres.** It used `pyodbc`'s `connection.timeout`. The Postgres cursor now exposes
+    `connection`, and the timeout becomes `SET LOCAL statement_timeout` for that
+    transaction only. Tested: a 15 s query is cancelled at 10.3 s, and the pool keeps its
+    60 s default.
+  - **Text joined with `+` failed on Postgres in model-written SQL.** Chains only had
+    their outermost `+` converted (`'%' + name + '%'`), and `N'…'` strings weren't
+    recognised as text. A separate bottom-up pass now converts every `+` that has a text
+    side to `||`, while arithmetic stays `+`.
+  - On Postgres, the collector prefetches the Postgres login instead of the SQL Server
+    secret, and `/settings` reports the Postgres server.
+  - Verified with the real model on dev's Postgres data: 12 different Text-to-SQL questions
+    ran, and the 2 failures were the model's own mistakes (an invented column; Python
+    code for an off-topic question). The chatbot's self-correction step handles those on
+    either database. The vetted question types score 42/59 routed with 0 wrong, the same
+    as on SQL Server.
 - **`/analytics/top-volume-growers` no longer times out** (500 after 60 s on SQL Server, 30 s on
   Postgres). It numbered every `volumes_history` row in the window
   (`ROW_NUMBER() OVER (PARTITION BY …)`, ~120 M rows per 30 days) to find each volume's

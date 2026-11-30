@@ -51,6 +51,16 @@ def test_string_concat_with_literal():
     assert "'x-' || \"array_name\"" in t("SELECT 'x-' + array_name FROM orbits_dev.t")
 
 
+def test_string_concat_chains_and_national():
+    # whole chains convert, not just the outermost +
+    assert '"host_name" || \' (\' || "array_name" || \')\'' in t(
+        "SELECT host_name + ' (' + array_name + ')' FROM orbits_dev.hosts_cache")
+    assert "LIKE '%%' || %s || '%%'" in t("SELECT 1 FROM orbits_dev.hosts_cache WHERE host_name LIKE '%' + ? + '%'")
+    assert "N'abc' || \"host_name\"" in t("SELECT N'abc' + host_name FROM orbits_dev.hosts_cache")
+    # arithmetic stays arithmetic
+    assert '"capacity_used" + 1' in t("SELECT capacity_used + 1 FROM orbits_dev.metrics_current")
+
+
 def test_like_percent_escaped_only_with_params():
     tr = translate("SELECT 1 FROM orbits_dev.messages WHERE event LIKE '%ldap%' AND array_name = ?")
     assert "'%%ldap%%'" in tr.with_params and "'%ldap%'" in tr.plain
@@ -85,6 +95,38 @@ def test_interim_prefix_layout():
     finally:
         s.pg_table_schema, s.pg_table_prefix = old
         translate.cache_clear()
+
+
+def test_unqualified_orbits_tables_are_ours():
+    """LLM SQL often omits the schema; it must not fall through to the shared schema."""
+    from app.db import pg_compat
+    s = pg_compat.settings
+    old = (s.pg_table_schema, s.pg_table_prefix)
+    try:
+        s.pg_table_schema, s.pg_table_prefix = "stormart", "orbits_dev__"
+        translate.cache_clear()
+        assert '"stormart"."orbits_dev__metrics_current"' in t("SELECT array_name FROM metrics_current")
+        # a CTE named like a table stays the CTE
+        out = t("WITH messages AS (SELECT 1 AS x) SELECT x FROM messages")
+        assert "orbits_dev__messages" not in out
+        # unknown unqualified names are left alone (the safety filter rejects them)
+        assert '"CVLT_jobSummary"' in t("SELECT 1 FROM CVLT_jobSummary")
+    finally:
+        s.pg_table_schema, s.pg_table_prefix = old
+        translate.cache_clear()
+
+
+def test_sql_safety_allow_list():
+    from app.services.sql_safety import validate_sql
+    ok = lambda q: validate_sql(q)[0]  # noqa: E731
+    assert ok("SELECT pgroup_name FROM orbits_dev.protection_groups_cache WHERE replication_enabled = 0")
+    assert ok("SELECT TOP 5 array_name FROM USM.metrics_current ORDER BY capacity_used_pct DESC")
+    assert ok("SELECT array_name FROM metrics_current")
+    assert ok("WITH g AS (SELECT array_name FROM USM.metrics_current) SELECT * FROM g")
+    assert not ok("SELECT * FROM CVLT_jobSummary")           # other team's table, unqualified
+    assert not ok("SELECT * FROM stormart.DT_SIDToEmail")    # other schema
+    assert not ok("SELECT * FROM dbo.DimStorageFinance")
+    assert not ok("SELECT * FROM pg_catalog.pg_roles")
 
 
 def test_procedural_refused():

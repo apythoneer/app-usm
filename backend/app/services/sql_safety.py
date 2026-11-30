@@ -26,8 +26,15 @@ _BLOCKED_PATTERNS = [
     r';\s*\S',           # Multiple statements (after semicolon)
 ]
 
-# Only these table prefixes are allowed
+# Only these schemas are allowed: USM (SQL Server, and what the chat prompt has used)
+# and the configured DB_SCHEMA (orbits_dev / orbits on Postgres). On Postgres the
+# translator maps both to ORBITS' physical tables (app/db/pg_compat.py).
 _ALLOWED_SCHEMA = "USM"
+
+
+def _allowed_schemas() -> set:
+    from app.core.config import get_settings
+    return {_ALLOWED_SCHEMA, get_settings().db_schema.upper()}
 
 _ALLOWED_TABLES = {
     # USM core
@@ -76,21 +83,28 @@ def validate_sql(sql: str) -> Tuple[bool, str]:
         if match:
             return False, f"Blocked pattern detected: {match.group()}"
 
-    # Verify only USM schema tables are referenced
+    # Verify only ORBITS tables are referenced.
     # Look for table references: FROM/JOIN followed by schema.table or just table
     table_refs = re.findall(
         r'\b(?:FROM|JOIN)\s+(?:(\w+)\.)?(\w+)\b',
         cleaned, re.IGNORECASE
     )
+    # Names defined by the query itself (WITH x AS (...), y AS (...)) are not tables.
+    cte_names = {n.lower() for n in re.findall(r'(?:\bWITH|,)\s*(\w+)\s+AS\s*\(', cleaned, re.IGNORECASE)}
+    allowed_schemas = _allowed_schemas()
     for schema, table in table_refs:
-        if schema and schema.upper() != _ALLOWED_SCHEMA:
-            return False, f"Access to schema '{schema}' is not allowed. Only {_ALLOWED_SCHEMA}.* tables."
+        if schema and schema.upper() not in allowed_schemas:
+            return False, f"Access to schema '{schema}' is not allowed. Only ORBITS tables."
         if table.lower() in ("sysobjects", "syscolumns", "sys", "information_schema",
-                              "syslogins", "sysprocesses", "sysservers"):
+                              "syslogins", "sysprocesses", "sysservers", "pg_catalog"):
             return False, f"Access to system table '{table}' is blocked."
-        # If schema is explicitly specified, validate table name
-        if schema and table.lower() not in _ALLOWED_TABLES:
-            return False, f"Table '{schema}.{table}' is not in the allowed list."
+        if not schema and table.lower() in cte_names:
+            continue
+        # Every table must be on the allow-list, schema-qualified or not. An unqualified
+        # name resolves to the login's default schema: dbo on SQL Server, the shared
+        # `stormart` schema on Postgres (other teams' tables, incl. personal data).
+        if table.lower() not in _ALLOWED_TABLES:
+            return False, f"Table '{(schema + '.') if schema else ''}{table}' is not in the allowed list."
 
     logger.debug(f"SQL validated OK: {cleaned[:80]}...")
     return True, "OK"

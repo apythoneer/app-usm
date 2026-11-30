@@ -121,8 +121,9 @@ async def get_app_settings():
     return SettingsResponse(
         app_name=settings.app_name,
         version=settings.app_version,
-        db_server=settings.sql_server,
-        db_database=settings.sql_database,
+        # Report the database actually in use (DB_ENGINE=postgres: AWS RDS stormart01p).
+        db_server=settings.pg_host if settings.db_engine.lower().startswith("postgres") else settings.sql_server,
+        db_database=settings.pg_database if settings.db_engine.lower().startswith("postgres") else settings.sql_database,
         db_schema=settings.db_schema,
         metrics_interval=settings.metrics_interval,
         volumes_interval=settings.volumes_interval,
