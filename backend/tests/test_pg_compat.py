@@ -1,0 +1,88 @@
+"""
+Translation rules of app/db/pg_compat.py (docs/postgres-migration.md). No database
+needed: these pin the T-SQL -> Postgres output the app depends on.
+
+    cd backend && DB_ENGINE=postgres DB_SCHEMA=orbits_dev python -m pytest tests/test_pg_compat.py -q
+    (or: python tests/test_pg_compat.py)
+"""
+
+import os
+import sys
+
+os.environ.setdefault("DB_ENGINE", "postgres")
+os.environ.setdefault("DB_SCHEMA", "orbits_dev")
+os.environ.setdefault("PG_SOURCE_SCHEMA", "stormart")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from app.db.pg_compat import UntranslatableSQL, translate  # noqa: E402
+
+
+def t(sql):
+    return translate(sql).with_params
+
+
+def test_top_nolock_params():
+    out = t("SELECT TOP 5 array_name FROM orbits_dev.metrics_current WITH (NOLOCK) WHERE vendor = ? ORDER BY x DESC")
+    assert out.endswith("LIMIT 5") and "NOLOCK" not in out and '"vendor" = %s' in out
+
+
+def test_utc_now_everywhere():
+    for f in ("GETDATE()", "SYSUTCDATETIME()", "GETUTCDATE()"):
+        assert "(NOW() AT TIME ZONE 'utc')" in t(f"SELECT {f}")
+
+
+def test_float_is_double():
+    assert "DOUBLE PRECISION" in t("SELECT CAST(x AS FLOAT) FROM orbits_dev.t")
+
+
+def test_output_inserted_to_returning():
+    assert t("INSERT INTO orbits_dev.chat_log (question) OUTPUT INSERTED.id VALUES (?)").endswith('RETURNING "id"')
+
+
+def test_bit_columns():
+    assert '"resolved" = TRUE' in t("UPDATE orbits_dev.messages SET resolved = 1 WHERE id = ?")
+    assert 'COALESCE("suppressed", FALSE) = FALSE' in t("SELECT 1 FROM orbits_dev.messages WHERE ISNULL(suppressed, 0) = 0")
+    assert "CAST(CAST(%s AS INT) AS BOOLEAN)" in t("UPDATE orbits_dev.managed_arrays SET enabled = ? WHERE array_name = ?")
+    tr = translate("INSERT INTO orbits_dev.protection_groups_cache (array_name, replication_enabled) VALUES (?, ?)")
+    assert tr.params == 2 and "CAST(CAST(%s AS INT) AS BOOLEAN)" in tr.with_params
+
+
+def test_string_concat_with_literal():
+    assert "'x-' || \"array_name\"" in t("SELECT 'x-' + array_name FROM orbits_dev.t")
+
+
+def test_like_percent_escaped_only_with_params():
+    tr = translate("SELECT 1 FROM orbits_dev.messages WHERE event LIKE '%ldap%' AND array_name = ?")
+    assert "'%%ldap%%'" in tr.with_params and "'%ldap%'" in tr.plain
+
+
+def test_dbo_maps_to_source_schema_case_kept():
+    assert '"stormart"."DimStorageFinance"' in t("SELECT ArrayNameKey FROM dbo.DimStorageFinance")
+    assert '"ArrayNameKey"' in t("SELECT ArrayNameKey FROM dbo.DimStorageFinance")
+
+
+def test_datediff_zero_bucketing():
+    out = t("SELECT DATEADD(MINUTE, (DATEDIFF(MINUTE, 0, collected_at) / 60) * 60, 0) FROM orbits_dev.metrics_history")
+    assert "1900-01-01" in out and "MINUTE" in out
+
+
+def test_datefromparts_int_args():
+    assert "MAKE_DATE(CAST(" in t("SELECT DATEFROMPARTS(YEAR(GETDATE()), 1, 1)")
+
+
+def test_procedural_refused():
+    for bad in ("IF NOT EXISTS (SELECT 1 FROM x) INSERT INTO x VALUES (1)", "DECLARE @a INT = 1", "SET NOCOUNT ON; SELECT 1"):
+        try:
+            translate(bad)
+        except UntranslatableSQL:
+            continue
+        raise AssertionError(f"not refused: {bad}")
+
+
+if __name__ == "__main__":
+    n = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            n += 1
+    print(f"{n} translation tests passed")

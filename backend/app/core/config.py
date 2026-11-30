@@ -67,6 +67,25 @@ class Settings(BaseSettings):
     db_schema: str = Field(default="USM", alias="DB_SCHEMA")
     sql_driver: str = Field(default="ODBC Driver 17 for SQL Server", alias="SQL_DRIVER")
 
+    # Database engine. "mssql" (default) = the on-prem SQL Server above. "postgres" =
+    # AWS RDS stormart01p (docs/postgres-migration.md). On postgres, DB_SCHEMA names
+    # our schema there (orbits / orbits_dev) and queries written in T-SQL are
+    # translated at runtime (app/db/pg_compat.py) until SQL Server is retired.
+    db_engine: str = Field(default="mssql", alias="DB_ENGINE")
+    pg_host: str = Field(
+        default="aws-pgsql-storage-mgt-tools-na-p-use2-01.czckywwqu124.us-east-2.rds.amazonaws.com",
+        alias="PG_HOST",
+    )
+    pg_port: int = Field(default=5432, alias="PG_PORT")
+    pg_database: str = Field(default="stormart01p", alias="PG_DATABASE")
+    pg_sslmode: str = Field(default="require", alias="PG_SSLMODE")
+    # KeePass entry with the Postgres login (Username / Password).
+    pg_cred_key: str = Field(default="", alias="PG_CRED_KEY")
+    # Schema that holds the other teams' shared tables (DimStorageFinance, CMS*):
+    # T-SQL `dbo.X` is read from `<pg_source_schema>."X"`.
+    pg_source_schema: str = Field(default="stormart", alias="PG_SOURCE_SCHEMA")
+    pg_pool_max: int = Field(default=10, alias="PG_POOL_MAX")
+
     # KeePass
     keepass_url: str = Field(
         default="http://usodclpsandadm1.corp.intranet:2000/keepass",

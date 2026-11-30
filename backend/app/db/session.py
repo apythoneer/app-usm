@@ -51,11 +51,19 @@ def _get_conn_str() -> str:
     return _conn_str_cache
 
 
+def is_postgres() -> bool:
+    """DB_ENGINE=postgres: AWS RDS stormart01p via app/db/pg_compat.py."""
+    return settings.db_engine.lower() in ("postgres", "postgresql", "pg")
+
+
 def invalidate_conn_str_cache():
     """Call after credential refresh to rebuild connection string."""
     global _conn_str_cache
     with _conn_str_lock:
         _conn_str_cache = None
+    if is_postgres():
+        from app.db.pg_compat import reset_pool
+        reset_pool()
 
 
 def get_connection() -> pyodbc.Connection:
@@ -68,7 +76,14 @@ def get_connection() -> pyodbc.Connection:
     cheap ``SELECT 1``; if it fails, close the dead connection (which evicts it from
     the ODBC pool) and retry with a fresh one. A DB bounce then self-heals within a
     few requests instead of wedging the single worker. Toggle via DB_PREPING.
+
+    With DB_ENGINE=postgres this returns a pyodbc-shaped PgConnection from a psycopg
+    pool instead (the pool pre-pings on checkout); callers don't change.
     """
+    if is_postgres():
+        from app.db.pg_compat import get_pg_connection
+        return get_pg_connection()
+
     conn_str = _get_conn_str()
 
     if not settings.db_preping:
@@ -411,6 +426,11 @@ def init_database() -> None:
     Mirrors the exact schema from v1 collectors/common/db.py.
     """
     logger.info(f"Initializing database schema [{SCHEMA}]...")
+
+    if is_postgres():
+        _init_postgres()
+        _migrate_arrays_txt_to_db()
+        return
 
     with get_db_cursor() as cursor:
 
@@ -1144,6 +1164,53 @@ def init_database() -> None:
 
     # Seed managed_arrays from arrays.txt if table is empty (uses its own connection)
     _migrate_arrays_txt_to_db()
+
+
+def _pg_statements(filename: str) -> list:
+    """Statements from a generated Postgres DDL file, with the schemas filled in."""
+    import os
+    import re
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    text = open(path, encoding="utf-8").read()
+    text = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("--"))
+    text = text.replace("{schema}", f'"{SCHEMA}"').replace("{source_schema}", f'"{settings.pg_source_schema}"')
+    return [s.strip() for s in re.split(r";\s*\n", text) if s.strip()]
+
+
+# Text sort order. SQL Server's collation (SQL_Latin1_General_CP1_CI_AS, word sort on
+# nvarchar) ignores hyphens; Postgres' default ignores ALL punctuation, which reorders
+# paged lists (".mgmtdata" vs "admin"). ICU root with '-' made ignorable is the closest
+# match (scripts/pg_collation_check.py). Deterministic, so LIKE and = still work.
+ORBITS_COLLATION_RULES = "&[last tertiary ignorable] = '-' = ''''"
+
+
+def _init_postgres() -> None:
+    """Postgres schema: generated from the live SQL Server catalog
+    (scripts/gen_postgres_schema.py) plus ORBITS' own CMS bridge views
+    (scripts/gen_postgres_cms_views.py). Idempotent; runs on every startup."""
+    with get_db_cursor() as cursor:
+        cursor.execute_native("SELECT 1 FROM pg_namespace WHERE nspname = %s", (SCHEMA,))
+        if not cursor.fetchone():
+            # Normally the DBA creates it (our role can't CREATE on the database).
+            cursor.execute_native(f'CREATE SCHEMA "{SCHEMA}"')
+        cursor.execute_native(
+            "SELECT 1 FROM pg_collation c JOIN pg_namespace n ON n.oid = c.collnamespace "
+            "WHERE n.nspname = %s AND c.collname = 'orbits_sqlserver'", (SCHEMA,))
+        if not cursor.fetchone():
+            rules = ORBITS_COLLATION_RULES.replace("'", "''")
+            cursor.execute_native(f'CREATE COLLATION "{SCHEMA}".orbits_sqlserver '
+                                  f"(provider = icu, locale = 'und', rules = '{rules}')")
+        for stmt in _pg_statements("postgres_schema.sql"):
+            cursor.execute_native(stmt)
+    # Views over the shared CMS tables: optional (the chat explains without them),
+    # and they need SELECT on the source schema, so a failure here isn't fatal.
+    for stmt in _pg_statements("postgres_cms_views.sql"):
+        try:
+            with get_db_cursor() as cursor:
+                cursor.execute_native(stmt)
+        except Exception as e:
+            logger.warning("CMS view skipped: %s", str(e).splitlines()[0][:160])
+    logger.info("Postgres schema [%s] initialization complete.", SCHEMA)
 
 
 def _migrate_arrays_txt_to_db() -> None:

@@ -32,6 +32,11 @@ jobs:
           python-version: "3.11"
       - name: Syntax check (compileall)
         run: python -m compileall -q backend/app backend/scripts
+      - name: Postgres translation rules (no database needed)
+        working-directory: backend
+        run: |
+          pip install -q "pydantic>=2.5" "pydantic-settings>=2.1" "$(grep '^sqlglot' requirements.txt)"
+          python tests/test_pg_compat.py
 
   frontend-check:
     runs-on: ubuntu-latest

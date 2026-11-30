@@ -87,15 +87,19 @@ def _db_get_setting(key: str) -> Optional[str]:
 
 def _db_set_setting(key: str, value: str) -> None:
     """Upsert a setting in app_settings table."""
+    # UPDATE-then-INSERT instead of T-SQL MERGE: the same SQL runs on SQL Server
+    # and Postgres (docs/postgres-migration.md). Settings writes are rare and
+    # admin-only, so the tiny race between the two statements doesn't matter.
     with get_db_cursor() as cursor:
         cursor.execute(
-            f"MERGE {SCHEMA}.app_settings AS target "
-            f"USING (SELECT ? AS setting_key) AS source "
-            f"ON target.setting_key = source.setting_key "
-            f"WHEN MATCHED THEN UPDATE SET setting_value=?, updated_at=GETDATE() "
-            f"WHEN NOT MATCHED THEN INSERT (setting_key, setting_value) VALUES (?, ?);",
-            (key, value, key, value),
+            f"UPDATE {SCHEMA}.app_settings SET setting_value=?, updated_at=GETDATE() WHERE setting_key=?",
+            (value, key),
         )
+        if not cursor.rowcount:
+            cursor.execute(
+                f"INSERT INTO {SCHEMA}.app_settings (setting_key, setting_value) VALUES (?, ?)",
+                (key, value),
+            )
 
 
 def load_persisted_settings() -> None:
@@ -346,7 +350,7 @@ async def inventory_summary():
                     SUM(CASE WHEN monitoring_status = 'no_collector' THEN 1 ELSE 0 END) as no_collector,
                     SUM(CASE WHEN monitoring_status = 'decomming' THEN 1 ELSE 0 END) as decomming
                 FROM {SCHEMA}.managed_arrays
-                GROUP BY vendor ORDER BY total DESC
+                GROUP BY vendor ORDER BY total DESC, vendor
             """)
             vendor_rows = rows_to_dicts(cur, cur.fetchall())
 
@@ -354,7 +358,7 @@ async def inventory_summary():
                 SELECT site, COUNT(*) as total
                 FROM {SCHEMA}.managed_arrays
                 WHERE site IS NOT NULL
-                GROUP BY site ORDER BY total DESC
+                GROUP BY site ORDER BY total DESC, site
             """)
             site_rows = rows_to_dicts(cur, cur.fetchall())
 
