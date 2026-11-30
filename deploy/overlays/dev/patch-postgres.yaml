@@ -1,0 +1,22 @@
+# Dev runs on the AWS RDS Postgres (stormart01p) instead of the on-prem SQL Server:
+# phase 3 of docs/postgres-migration.md. Prod stays on SQL Server until dev has soaked.
+#
+# Interim layout until the DBA creates the orbits_dev schema (only pgadm can): ORBITS'
+# objects live in the shared `stormart` schema as stormart."orbits_dev__<table>". The
+# code keeps using DB_SCHEMA (orbits_dev); the translator maps it. Moving out later is
+# scripts/pg_move_to_schema.py + clearing PG_TABLE_SCHEMA/PG_TABLE_PREFIX.
+#
+# Login: the team's `stormart` login, KeePass entry postgres_db_creds, served by the
+# in-cluster keepass-broker (KEEPASS_URL in base).
+# Rollback: delete this patch from kustomization.yaml (DB_ENGINE falls back to mssql).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: usm-config
+data:
+  DB_ENGINE: "postgres"
+  DB_SCHEMA: "orbits_dev"
+  PG_TABLE_SCHEMA: "stormart"
+  PG_TABLE_PREFIX: "orbits_dev__"
+  PG_CRED_KEY: "postgres_db_creds"
+  PG_SOURCE_SCHEMA: "stormart"

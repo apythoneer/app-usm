@@ -11,6 +11,19 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+- **Dev runs on AWS Postgres** (`stormart01p`), phase 3 of
+  [docs/postgres-migration.md](docs/postgres-migration.md).
+  - `deploy/overlays/dev/patch-postgres.yaml` sets `DB_ENGINE=postgres`,
+    `DB_SCHEMA=orbits_dev` and the interim layout (`stormart."orbits_dev__*"`), using the
+    team's `postgres_db_creds` login from the in-cluster KeePass broker.
+  - Data copied and verified on 2026-11-30: every table, all of `metrics_history`
+    (7.19 M rows) and 30 days of `volumes_history` (119.5 M rows). 32 GB in total.
+  - Prod stays on SQL Server.
+  - Rollback: remove the patch from the dev kustomization.
+  - `copy_mssql_to_pg.py --verify-only` now compares the history tables over exactly the
+    time range that was copied.
+
 ### Added
 - **Postgres: interim table layout, so dev can move before the new schemas exist.**
   Only the database owner can create schemas in `stormart01p`, but the team's `stormart`
