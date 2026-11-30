@@ -213,6 +213,22 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `cvlt_backupjobsummary` INSERT must upsert on `job_id`; flagged for PJ.)
 
 ### Fixed
+- **Collectors no longer get OOM-killed: memory limit 1 GiB → 2 GiB** (request 512 → 768 MiB)
+  in `deploy/base/collector.yaml`. The prod EKS collector was OOM-killed 36 times in 9 days and
+  the AKS one 71 times in 10 days, losing work mid-cycle. Quota headroom checked: prod
+  8,064/20,000 Mi, dev 5,856/10,000 Mi, AKS 1/20 GiB.
+- **Azure arrays' health on prod (operational fix, 2026-11-30).** The AKS azure-collector was
+  still on its Oct 19 image (`6d628c5`), before the health checks (#104/#105) and the Pure
+  name fix (#106). Every Azure Pure CBS array failed (bare hostnames don't resolve in
+  Kubernetes), and the rest wrote no health timestamp, so the dashboard showed them
+  offline. Its deploy path is broken (the `azure-prod` runner is offline, and the
+  kubeconfigs pin a copy of the corporate issuing CA that expired 2026-11-04), so it was
+  updated by hand from the sandbox to prod's image `7014741` with 2 GiB.
+  - Now all 18 Azure arrays report healthy on prod, health-checked within minutes.
+  - Prod's offline count went from 22 to 9: the GCP and AWS DR CVOs and the StorageGRIDs,
+    which are genuinely unreachable or missing credentials.
+  - The "expired" Pure CBS tokens (`cus-01`, `eus2-02`, `eus2-03`) were the hostname bug,
+    not the tokens.
 - **Storage AI on Postgres** (found while auditing the AI features after dev moved):
   - **Text-to-SQL was rejected on Postgres.** The safety filter only allowed schema `USM`,
     and the model correctly writes `orbits_dev`. It now allows the configured `DB_SCHEMA` too.
