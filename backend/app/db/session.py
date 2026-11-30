@@ -1172,8 +1172,11 @@ def _pg_statements(filename: str) -> list:
     import re
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
     text = open(path, encoding="utf-8").read()
+    from app.db.pg_compat import physical_schema
     text = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("--"))
-    text = text.replace("{schema}", f'"{SCHEMA}"').replace("{source_schema}", f'"{settings.pg_source_schema}"')
+    text = (text.replace("{schema}", f'"{physical_schema()}"')
+                .replace("{prefix}", settings.pg_table_prefix)
+                .replace("{source_schema}", f'"{settings.pg_source_schema}"'))
     return [s.strip() for s in re.split(r";\s*\n", text) if s.strip()]
 
 
@@ -1187,18 +1190,23 @@ ORBITS_COLLATION_RULES = "&[last tertiary ignorable] = '-' = ''''"
 def _init_postgres() -> None:
     """Postgres schema: generated from the live SQL Server catalog
     (scripts/gen_postgres_schema.py) plus ORBITS' own CMS bridge views
-    (scripts/gen_postgres_cms_views.py). Idempotent; runs on every startup."""
+    (scripts/gen_postgres_cms_views.py). Idempotent; runs on every startup.
+
+    Objects go to PG_TABLE_SCHEMA (default: DB_SCHEMA) with PG_TABLE_PREFIX on every
+    name, e.g. the interim layout stormart."orbits_dev__metrics_current"."""
+    from app.db.pg_compat import physical_name, physical_schema
+    schema, collation = physical_schema(), physical_name("orbits_sqlserver")
     with get_db_cursor() as cursor:
-        cursor.execute_native("SELECT 1 FROM pg_namespace WHERE nspname = %s", (SCHEMA,))
+        cursor.execute_native("SELECT 1 FROM pg_namespace WHERE nspname = %s", (schema,))
         if not cursor.fetchone():
-            # Normally the DBA creates it (our role can't CREATE on the database).
-            cursor.execute_native(f'CREATE SCHEMA "{SCHEMA}"')
+            # Normally the DBA creates it (only the database owner can).
+            cursor.execute_native(f'CREATE SCHEMA "{schema}"')
         cursor.execute_native(
             "SELECT 1 FROM pg_collation c JOIN pg_namespace n ON n.oid = c.collnamespace "
-            "WHERE n.nspname = %s AND c.collname = 'orbits_sqlserver'", (SCHEMA,))
+            "WHERE n.nspname = %s AND c.collname = %s", (schema, collation))
         if not cursor.fetchone():
             rules = ORBITS_COLLATION_RULES.replace("'", "''")
-            cursor.execute_native(f'CREATE COLLATION "{SCHEMA}".orbits_sqlserver '
+            cursor.execute_native(f'CREATE COLLATION "{schema}"."{collation}" '
                                   f"(provider = icu, locale = 'und', rules = '{rules}')")
         for stmt in _pg_statements("postgres_schema.sql"):
             cursor.execute_native(stmt)
@@ -1210,7 +1218,7 @@ def _init_postgres() -> None:
                 cursor.execute_native(stmt)
         except Exception as e:
             logger.warning("CMS view skipped: %s", str(e).splitlines()[0][:160])
-    logger.info("Postgres schema [%s] initialization complete.", SCHEMA)
+    logger.info("Postgres objects [%s.%s*] initialization complete.", schema, settings.pg_table_prefix)
 
 
 def _migrate_arrays_txt_to_db() -> None:

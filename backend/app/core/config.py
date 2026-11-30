@@ -85,6 +85,14 @@ class Settings(BaseSettings):
     # T-SQL `dbo.X` is read from `<pg_source_schema>."X"`.
     pg_source_schema: str = Field(default="stormart", alias="PG_SOURCE_SCHEMA")
     pg_pool_max: int = Field(default=10, alias="PG_POOL_MAX")
+    # Where ORBITS' own objects physically live in Postgres. Default: the schema named
+    # DB_SCHEMA with no prefix. Interim layout until the DBA creates orbits/orbits_dev
+    # (only pgadm can): PG_TABLE_SCHEMA=stormart + PG_TABLE_PREFIX=orbits_dev__, i.e.
+    # tables stormart."orbits_dev__metrics_current". The code keeps writing
+    # {DB_SCHEMA}.table; the translator maps it. Moving to real schemas later is
+    # ALTER ... SET SCHEMA + RENAME (scripts/pg_move_to_schema.py), no data copy.
+    pg_table_schema: str = Field(default="", alias="PG_TABLE_SCHEMA")
+    pg_table_prefix: str = Field(default="", alias="PG_TABLE_PREFIX")
 
     # KeePass
     keepass_url: str = Field(
