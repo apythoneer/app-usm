@@ -120,6 +120,21 @@ Constructs in use: `WITH (NOLOCK)` ×94, `GETDATE()` ×71, `TOP` ×36, `ISNULL` 
   both scanning the 112 GB `volumes_history`. On Postgres they answer against the test
   slice (1 day); re-check with the full 30 days in dev.
 
+**AI features on Postgres** (audited on dev, 2026-11-30). Every AI module reaches the
+database only through `get_db_cursor`, so they all follow `DB_ENGINE`: chat, intents,
+feedback, answer cache, dictionary, forecasting and capacity alerts. Embeddings and the LLM
+don't touch the database.
+
+| Feature | On Postgres |
+|---|---|
+| Vetted question types (20 intents) | 42/59 routed, 0 wrong, same as SQL Server; every routed intent's query runs on dev data |
+| Forecasting ("when will 09rw fill up?") | ✅ answered from `metrics_history` on Postgres |
+| Chat log, 👍/👎, learned examples, answer cache | ✅ written to and read from `orbits_dev__chat_*` |
+| Text-to-SQL | The model keeps writing T-SQL (its strongest dialect), which is translated |
+| Text-to-SQL timeout (`CHAT_QUERY_TIMEOUT`, 10 s) | **Fixed:** it relied on `pyodbc`'s `connection.timeout` and was silently ignored. It's now `SET LOCAL statement_timeout` for that transaction only. |
+| Text-to-SQL safety filter | **Fixed:** it only allowed schema `USM`, so it rejected every `orbits_dev` query. It also only checked table names when a schema was given; an unqualified name resolves to the `stormart` schema on Postgres (other teams' data). Now every table must be on the allow-list, and the translator maps unqualified ORBITS names to our tables. |
+| Credentials | The collector prefetches the Postgres login; the SQL Server secret isn't read on Postgres |
+
 ### 3.4 Infrastructure
 - **Docker image:** add `psycopg[binary]` and `sqlglot`. Keep the ODBC driver until SQL Server is retired.
 - **Credentials:** a new KeePass entry for the ORBITS Postgres role. Today's `postgres_db_creds`
