@@ -46,7 +46,7 @@ ORBITS therefore shows stale inventory and application mappings today.
 ### 3.1 Our tables (schema `USM`)
 | Table | Rows | Size | Plan |
 |---|---|---|---|
-| `volumes_history` | 350 M (since 2026-06-19, ~2.1 M/day) | 112 GB | **Last 30 days only** (~63 M rows, ~20 GB). Older rows stay readable in SQL Server until they age out (180-day retention). |
+| `volumes_history` | 350 M (since 2026-06-19; ~2.1 M/day on average, ~4 M/day now) | 112 GB | **Last 30 days only**: 119.5 M rows, 30.6 GB in Postgres (dev copy, 2026-11-30). Older rows stay readable in SQL Server until they age out (180-day retention). |
 | `metrics_history` | 7.2 M (since 2026-06-11) | 1.9 GB | All of it; forecasting needs up to 365 days. |
 | `messages` | 103 K | 175 MB | All |
 | `volumes_cache`, `hosts_cache`, `host_groups_cache`, `protection_groups_cache` | 65 K | 110 MB | All (also rebuilt by the collectors) |
@@ -140,12 +140,14 @@ Constructs in use: `WITH (NOLOCK)` ×94, `GETDATE()` ×71, `TOP` ×36, `ISNULL` 
      shared with Krunal), which already reads the shared `stormart` tables. No new
      role or grants are needed.
    - `CREATE EXTENSION vector` (later, for the chatbot)
-   - storage headroom: about 25 GB at cutover (30 days of volume history is ~20 GB at
-     ~320 bytes per row with indexes, plus ~3 GB for everything else). The steady state
-     depends on `VOLUME_HISTORY_RETENTION_DAYS`: at today's 180 days it grows to about
-     **115 GB** within six months; at 90 days it's about 60 GB. Decide before cutover.
-     Partitioning by day with `pg_partman` makes cleanup a cheap partition drop rather than
-     a large `DELETE`.
+   - storage, **measured** after the dev copy on 2026-11-30: 32 GB in total. 30 days of
+     volume history is 119.5 M rows / 30.6 GB, about 260 bytes per row with indexes. The
+     collectors now write **~4 M volume rows a day**; the 2.1 M/day figure was the
+     average since June. The steady state depends on `VOLUME_HISTORY_RETENTION_DAYS`:
+     about **185 GB at 180 days**, 95 GB at 90 days, 31 GB at 30 days. Each environment
+     that writes Postgres (dev, and later prod) pays this separately. Decide before the
+     prod cutover. Partitioning by day with `pg_partman` makes cleanup a cheap partition
+     drop rather than a large `DELETE`.
 2. **Confirm nothing else reads `USM.*` on SQL Server** (reports, Power BI). The shared
    `stormart` SQL login hides who connects.
 

@@ -193,19 +193,29 @@ def main() -> int:
     bad = 0
     for t in tables:
         where, params = _where(t, args)
+        if t in WINDOWED:
+            # Compare exactly the time range that was copied (the "last N days" window
+            # moves while a long copy runs): source rows between the target's first and
+            # last copied timestamp vs the target's rows.
+            col = WINDOWED[t][0]
+            with pg.cursor() as pc:
+                pc.execute(f'SELECT MIN("{col}"), MAX("{col}") FROM "{args.schema}"."{dst(t)}"')
+                lo, hi = pc.fetchone()
+            if lo is not None:
+                where, params = f" WHERE {col} >= ? AND {col} <= ?", (lo, hi)
         ms_cur.execute(f"SELECT COUNT_BIG(*) FROM {args.source_schema}.[{t}] WITH (NOLOCK){where}", *params)
         src = ms_cur.fetchone()[0]
         with pg.cursor() as pc:
             pg_where = where.replace("?", "%s")
             pc.execute(f'SELECT COUNT(*) FROM "{args.schema}"."{dst(t)}"{pg_where}', params or None)
-            dst = pc.fetchone()[0]
+            got = pc.fetchone()[0]
         # Collectors keep writing to SQL Server unless they're paused (the real cutover
         # pauses them). A few NEW source rows on append-only tables are expected then.
         growing = t in WINDOWED or t in ("messages", "chat_log")
-        ok = dst == src or (growing and 0 < src - dst <= max(src * 0.01, 50))
+        ok = got == src or (growing and 0 < src - got <= max(src * 0.01, 50))
         bad += not ok
-        note = f"  (+{src - dst:,} new on source since the copy)" if ok and src != dst else ""
-        print(f"  {'OK ' if ok else 'BAD'} {t:35s} {src:>11,} -> {dst:>11,}{note}")
+        note = f"  (+{src - got:,} new on source since the copy)" if ok and src != got else ""
+        print(f"  {'OK ' if ok else 'BAD'} {t:35s} {src:>11,} -> {got:>11,}{note}")
     ms.close()
     pg.close()
     return 1 if bad else 0

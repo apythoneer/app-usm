@@ -16,6 +16,8 @@ patches:
   - path: nginx-docs.yaml
   # Storage AI chat via the sandbox LLM proxy (until cloud compute exists).
   - path: patch-chat.yaml
+  # Database: AWS RDS Postgres stormart01p (docs/postgres-migration.md, phase 3).
+  - path: patch-postgres.yaml
 
 labels:
   - pairs:
