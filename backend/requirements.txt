@@ -4,6 +4,10 @@ uvicorn[standard]>=0.27.0
 
 # Database
 pyodbc>=5.0.1
+# Postgres (AWS RDS stormart01p) + T-SQL translation until SQL Server is retired
+# (docs/postgres-migration.md). sqlglot is pinned: translation output must not drift.
+psycopg[binary,pool]>=3.2,<4
+sqlglot==30.35.0
 
 # Validation / Settings
 pydantic>=2.5.0

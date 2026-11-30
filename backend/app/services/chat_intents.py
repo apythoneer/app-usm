@@ -529,7 +529,7 @@ def _by_site(p: Params) -> Result:
     rows = _rows(f"SELECT ISNULL(NULLIF(site, ''), '(no site)') AS site, COUNT(*) AS n "
                  f"FROM {SCHEMA}.managed_arrays WITH (NOLOCK) WHERE disposition = 'Current'"
                  f"{' AND vendor = ?' if p.vendor else ''} "
-                 f"GROUP BY ISNULL(NULLIF(site, ''), '(no site)') ORDER BY COUNT(*) DESC", args)
+                 f"GROUP BY ISNULL(NULLIF(site, ''), '(no site)') ORDER BY COUNT(*) DESC, 1", args)
     if not rows:
         return Result("No site information found.")
     n = p.n or 10

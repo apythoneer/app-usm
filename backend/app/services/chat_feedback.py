@@ -62,12 +62,14 @@ def log_answer(question: str, result: Dict[str, Any]) -> Optional[int]:
 
 def _add_example(cur, question: str, intent: str, polarity: int, source: str, log_id: int) -> None:
     q = " ".join(question.lower().split())
+    # INSERT ... SELECT ... WHERE NOT EXISTS runs on both SQL Server and Postgres
+    # (T-SQL's IF NOT EXISTS ... INSERT is procedural and doesn't).
     cur.execute(
-        f"""IF NOT EXISTS (SELECT 1 FROM {SCHEMA}.chat_intent_examples
-                           WHERE question = ? AND intent = ? AND polarity = ? AND active = 1)
-            INSERT INTO {SCHEMA}.chat_intent_examples (question, intent, polarity, source, chat_log_id)
-            VALUES (?, ?, ?, ?, ?)""",
-        q, intent, polarity, q, intent, polarity, source, log_id,
+        f"""INSERT INTO {SCHEMA}.chat_intent_examples (question, intent, polarity, source, chat_log_id)
+            SELECT ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM {SCHEMA}.chat_intent_examples
+                              WHERE question = ? AND intent = ? AND polarity = ? AND active = 1)""",
+        q, intent, polarity, source, log_id, q, intent, polarity,
     )
 
 

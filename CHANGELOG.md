@@ -12,6 +12,25 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- **Postgres support, off by default (phase 1 of the move to AWS Postgres)**. Plan:
+  [docs/postgres-migration.md](docs/postgres-migration.md).
+  - `DB_ENGINE=postgres` points the app at the AWS RDS `stormart01p` instead of SQL Server.
+  - The app's T-SQL is translated at runtime (`app/db/pg_compat.py`, sqlglot, cached per
+    statement), with fixes for dates (UTC everywhere), the 5 boolean columns,
+    `OUTPUT INSERTED`, the 1900-01-01 bucketing idiom, NUL characters, and
+    `dbo` → `stormart`. Procedural T-SQL is refused rather than guessed.
+  - The Postgres schema is generated from the live SQL Server catalog
+    (`scripts/gen_postgres_schema.py`). ORBITS gets its own `vw_cms_*` views over the
+    shared `stormart` CMS tables (`scripts/gen_postgres_cms_views.py`), keeping the
+    columns the chatbot knows. A collation keeps paged lists sorted like SQL Server.
+  - `scripts/copy_mssql_to_pg.py` copies the data (volume history limited to 30 days) and
+    verifies row counts. `scripts/pg_smoke.py` runs every endpoint on both engines and
+    compares the results.
+  - The settings save (T-SQL `MERGE`) and the chat-example insert (`IF NOT EXISTS`) are
+    rewritten in SQL that runs on both databases.
+  - New settings: `DB_ENGINE` (default `mssql`), `PG_HOST`, `PG_PORT`, `PG_DATABASE`,
+    `PG_SSLMODE`, `PG_CRED_KEY`, `PG_SOURCE_SCHEMA`, `PG_POOL_MAX`. New dependencies:
+    `psycopg[binary,pool]`, `sqlglot` (pinned).
 - **Storage AI: answers stream as they're written** — new `POST /chat/stream`
   (Server-Sent Events). The chat UI shows each step (matching, writing SQL, running
   the query, writing the answer), then the SQL, then the answer word by word. A
