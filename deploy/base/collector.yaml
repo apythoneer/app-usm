@@ -43,9 +43,11 @@ spec:
             httpGet: { path: /ping, port: 8001 }
             initialDelaySeconds: 30
             periodSeconds: 30
+          # 1Gi was OOMKilled repeatedly (2026-11-30: prod EKS 36x in 9 days, AKS 71x in
+          # 10 days) — a full cycle over ~100 arrays + volume inventories peaks above it.
           resources:
-            requests: { cpu: "250m", memory: "512Mi" }
-            limits: { cpu: "1", memory: "1Gi" }
+            requests: { cpu: "250m", memory: "768Mi" }
+            limits: { cpu: "1", memory: "2Gi" }
           volumeMounts:
             - { name: logs, mountPath: /app/logs }
             - { name: data, mountPath: /app/data }
