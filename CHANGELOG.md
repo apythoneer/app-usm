@@ -213,6 +213,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `cvlt_backupjobsummary` INSERT must upsert on `job_id`; flagged for PJ.)
 
 ### Fixed
+- **`/analytics/top-volume-growers` no longer times out** (500 after 60 s on SQL Server, 30 s on
+  Postgres). It numbered every `volumes_history` row in the window
+  (`ROW_NUMBER() OVER (PARTITION BY …)`, ~120 M rows per 30 days) to find each volume's
+  first sample. Now each current volume does one `MIN(collected_at)` index lookup. Same
+  result; 30 days fleet-wide in ~5 s on both engines, one array in 0.1–0.3 s.
 - **Storage AI: capitalised questions missed the intent router, and EOSL/retired
   questions got wrong SQL** — the embedding is case-sensitive, so "any arrays past
   EOSL?" scored 0.76 instead of 0.95 and fell through to Text-to-SQL. That SQL filtered
