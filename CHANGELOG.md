@@ -12,6 +12,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- **Postgres: interim table layout, so dev can move before the new schemas exist.**
+  Only the database owner can create schemas in `stormart01p`, but the team's `stormart`
+  login can create tables in the `stormart` schema.
+  - With `PG_TABLE_SCHEMA=stormart` and `PG_TABLE_PREFIX=orbits_dev__`, ORBITS keeps its
+    objects as `stormart."orbits_dev__<table>"`. The translator maps the code's
+    `orbits_dev.<table>` there and aliases it back to the short name. The generated DDL,
+    views, collation and copy tool use the same settings.
+  - `scripts/pg_move_to_schema.py` later moves everything into the real schema with
+    metadata-only `ALTER … SET SCHEMA` + `RENAME` in one transaction (dry run by default).
 - **Postgres support, off by default (phase 1 of the move to AWS Postgres)**. Plan:
   [docs/postgres-migration.md](docs/postgres-migration.md).
   - `DB_ENGINE=postgres` points the app at the AWS RDS `stormart01p` instead of SQL Server.

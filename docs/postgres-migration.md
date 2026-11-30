@@ -22,6 +22,18 @@ ORBITS therefore shows stale inventory and application mappings today.
   (10.168.203.75), PostgreSQL 17.9, database `stormart01p`, TLS required, timezone UTC.
 - **Schemas (decided):** `orbits` for prod and `orbits_dev` for dev. Dev and prod stop sharing
   rows, which also fixes the dev/prod mixing in `chat_log`.
+- **Interim layout, until the DBA creates those schemas.** Only `pgadm` can create schemas, but
+  our `stormart` login can create tables in the `stormart` schema. So ORBITS starts there with
+  a prefix per environment: `stormart."orbits_dev__metrics_current"` for dev and
+  `stormart."orbits__…"` for prod.
+  - Settings: `DB_SCHEMA=orbits_dev`, `PG_TABLE_SCHEMA=stormart`, `PG_TABLE_PREFIX=orbits_dev__`.
+  - The code still writes `orbits_dev.metrics_current`. The translator maps it, and aliases
+    the table back to its short name, so `metrics_current.col` keeps working.
+  - The prefix avoids the stale `stormart.metrics_history`/`hosts_cache`/… test tables.
+  - **Leaving it later is metadata only:** `scripts/pg_move_to_schema.py` runs
+    `ALTER … SET SCHEMA` + `RENAME` on tables, indexes, constraints and the collation in one
+    transaction. Then clear `PG_TABLE_SCHEMA`/`PG_TABLE_PREFIX` and restart; the app
+    recreates the views.
 - **Available extensions:** `vector` 0.8.1 (chatbot), `pg_partman` and `pg_cron` (history
   partitioning and cleanup), `pg_trgm`, `tds_fdw` (Postgres can read SQL Server, which could
   serve as a bridge if needed).
@@ -122,10 +134,11 @@ Constructs in use: `WITH (NOLOCK)` ×94, `GETDATE()` ×71, `TOP` ×36, `ISNULL` 
   - the sandbox `usm-collector` (old code, writes SQL Server): stopped at the prod cutover
 
 ## 4. Needs from other teams
-1. **DBA / Krunal (blocking for dev):**
-   - create schemas `orbits` and `orbits_dev` in `stormart01p`
-   - a login role (e.g. `orbits_app`) that owns both schemas, with `SELECT` on `stormart`'s
-     `DimStorageFinance`, the `CMS*` tables, `AllArrayHostAppDBData` and `SAN_Host_Switch`
+1. **DBA (blocking for dev):** only `pgadm`, the database owner, can create schemas:
+   - `CREATE SCHEMA orbits AUTHORIZATION stormart;` and the same for `orbits_dev`
+   - ORBITS logs in as the team's existing `stormart` login (KeePass `postgres_db_creds`,
+     shared with Krunal), which already reads the shared `stormart` tables. No new
+     role or grants are needed.
    - `CREATE EXTENSION vector` (later, for the chatbot)
    - storage headroom: about 25 GB at cutover (30 days of volume history is ~20 GB at
      ~320 bytes per row with indexes, plus ~3 GB for everything else). The steady state

@@ -8,6 +8,8 @@ once with DB_ENGINE=postgres, or run init_database() in postgres mode).
 
     # everything, volume history limited to the last 30 days (the decided cut-over scope)
     python scripts/copy_mssql_to_pg.py --schema orbits_dev --volumes-days 30
+    # interim layout (before the DBA creates the schemas): stormart."orbits_dev__<table>"
+    python scripts/copy_mssql_to_pg.py --schema stormart --prefix orbits_dev__ --volumes-days 30
 
     # test database: a slice of the history + the shared dbo tables the app reads
     python scripts/copy_mssql_to_pg.py --pg "host=127.0.0.1 port=15432 dbname=postgres user=postgres" \
@@ -135,8 +137,10 @@ def _ensure_shared_table(ms_cur, pg, name, schema):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pg", help="libpq conninfo for the target (default: PG_* settings + PG_CRED_KEY)")
-    ap.add_argument("--schema", default=settings.db_schema if settings.db_schema != "USM" else "orbits_dev",
-                    help="target schema (orbits / orbits_dev)")
+    ap.add_argument("--schema", default=settings.pg_table_schema or (settings.db_schema if settings.db_schema != "USM" else "orbits_dev"),
+                    help="target schema (orbits / orbits_dev; interim: stormart). Default: PG_TABLE_SCHEMA or DB_SCHEMA")
+    ap.add_argument("--prefix", default=settings.pg_table_prefix,
+                    help="target table-name prefix (interim: orbits_dev__ / orbits__). Default: PG_TABLE_PREFIX")
     ap.add_argument("--source-schema", default="USM")
     ap.add_argument("--tables", default="all", help="comma list, or 'all'")
     ap.add_argument("--history-days", type=int, default=None, help="metrics_history window (default: all)")
@@ -154,7 +158,8 @@ def main() -> int:
     pg = _pg_connect(args)
     host = pg.info.host
     print(f"source: SQL Server {settings.sql_server}/{settings.sql_database}.{args.source_schema}")
-    print(f"target: Postgres {host}/{pg.info.dbname}.{args.schema}")
+    print(f"target: Postgres {host}/{pg.info.dbname}.{args.schema}.{args.prefix}*")
+    dst = lambda t: f"{args.prefix}{t}"  # noqa: E731
 
     results = {}
     if not args.verify_only:
@@ -165,7 +170,7 @@ def main() -> int:
                 print(f"OK  shared {name:28s} {n:>11,} rows  {secs:6.1f}s")
         for t in tables:
             where, params = _where(t, args)
-            n, secs = _copy(ms_cur, pg, args.source_schema, t, args.schema, t, where, params, args)
+            n, secs = _copy(ms_cur, pg, args.source_schema, t, args.schema, dst(t), where, params, args)
             results[t] = n
             print(f"OK  {t:35s} {n:>11,} rows  {secs:6.1f}s  {where.strip()}")
 
@@ -173,8 +178,9 @@ def main() -> int:
     with pg.cursor() as pc:
         pc.execute("""SELECT table_name FROM information_schema.columns
                       WHERE table_schema = %s AND column_name = 'id' AND is_identity = 'YES'""", (args.schema,))
+        targets = {dst(t): t for t in tables}
         for (t,) in pc.fetchall():
-            if t not in tables:
+            if t not in targets:
                 continue
             pc.execute("SELECT pg_get_serial_sequence(%s, 'id')", (f'"{args.schema}"."{t}"',))
             seq = pc.fetchone()[0]
@@ -191,7 +197,7 @@ def main() -> int:
         src = ms_cur.fetchone()[0]
         with pg.cursor() as pc:
             pg_where = where.replace("?", "%s")
-            pc.execute(f'SELECT COUNT(*) FROM "{args.schema}"."{t}"{pg_where}', params or None)
+            pc.execute(f'SELECT COUNT(*) FROM "{args.schema}"."{dst(t)}"{pg_where}', params or None)
             dst = pc.fetchone()[0]
         # Collectors keep writing to SQL Server unless they're paused (the real cutover
         # pauses them). A few NEW source rows on append-only tables are expected then.

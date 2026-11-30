@@ -70,6 +70,23 @@ def test_datefromparts_int_args():
     assert "MAKE_DATE(CAST(" in t("SELECT DATEFROMPARTS(YEAR(GETDATE()), 1, 1)")
 
 
+def test_interim_prefix_layout():
+    """PG_TABLE_SCHEMA=stormart + PG_TABLE_PREFIX=orbits_dev__ (before the DBA makes schemas)."""
+    from app.db import pg_compat
+    s = pg_compat.settings
+    old = (s.pg_table_schema, s.pg_table_prefix)
+    try:
+        s.pg_table_schema, s.pg_table_prefix = "stormart", "orbits_dev__"
+        translate.cache_clear()
+        out = t("SELECT metrics_current.array_name FROM orbits_dev.metrics_current JOIN dbo.DimStorageFinance f ON 1 = 1")
+        assert '"stormart"."orbits_dev__metrics_current" AS "metrics_current"' in out
+        assert '"stormart"."DimStorageFinance" AS "f"' in out  # shared tables keep their names
+        assert '"stormart"."orbits_dev__messages"' in t("UPDATE USM.messages SET resolved = 1 WHERE id = ?")
+    finally:
+        s.pg_table_schema, s.pg_table_prefix = old
+        translate.cache_clear()
+
+
 def test_procedural_refused():
     for bad in ("IF NOT EXISTS (SELECT 1 FROM x) INSERT INTO x VALUES (1)", "DECLARE @a INT = 1", "SET NOCOUNT ON; SELECT 1"):
         try:

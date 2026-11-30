@@ -103,14 +103,32 @@ def _is_utc_func(node: exp.Expression) -> bool:
     return name.upper() in _UTC_FUNCS
 
 
+def physical_schema() -> str:
+    """The Postgres schema that holds ORBITS' objects (PG_TABLE_SCHEMA, else DB_SCHEMA)."""
+    return settings.pg_table_schema or settings.db_schema
+
+
+def physical_name(table: str) -> str:
+    """ORBITS object name as stored (PG_TABLE_PREFIX + name)."""
+    return f"{settings.pg_table_prefix}{table}"
+
+
 def _rewrite(node: exp.Expression) -> exp.Expression:
-    # Schemas: dbo -> shared source schema, a hard-coded USM -> our schema.
+    # Schemas: dbo -> shared source schema; ours (DB_SCHEMA, or a hard-coded USM) ->
+    # the physical schema + prefix (interim layout: stormart."orbits_dev__x").
     if isinstance(node, exp.Table):
         db = node.db or ""
         if db.lower() == "dbo":
             node.set("db", exp.to_identifier(settings.pg_source_schema))
-        elif db.upper() == "USM" and settings.db_schema.upper() != "USM":
-            node.set("db", exp.to_identifier(settings.db_schema))
+        elif db.lower() == settings.db_schema.lower() or db.upper() == "USM":
+            node.set("db", exp.to_identifier(physical_schema()))
+            if settings.pg_table_prefix:
+                original = node.name
+                node.set("this", exp.to_identifier(physical_name(original)))
+                # Keep `metrics_current.col` references valid: alias the renamed
+                # table back to its logical name unless the SQL already aliased it.
+                if not node.alias:
+                    node.set("alias", exp.TableAlias(this=exp.to_identifier(original)))
         return node
 
     if _is_utc_func(node):
