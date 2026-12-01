@@ -76,6 +76,37 @@ def test_postgres_deadlock_detected():
     assert base.BaseCollector._is_deadlock("deadlock detected (SQLSTATE 40P01)")
 
 
+def test_volume_saves_serialised_across_threads():
+    import threading
+    import time as _t
+    state = {"active": 0, "max": 0}
+    lock = threading.Lock()
+
+    def slow_save(self, data, result):
+        with lock:
+            state["active"] += 1
+            state["max"] = max(state["max"], state["active"])
+        _t.perf_counter()  # stay in save while other threads try to enter
+        end = _t.perf_counter() + 0.05
+        while _t.perf_counter() < end:
+            pass
+        with lock:
+            state["active"] -= 1
+        return True
+
+    collectors = []
+    for _ in range(6):
+        c = make("volumes", [])
+        c.save = slow_save.__get__(c)
+        collectors.append(c)
+    threads = [threading.Thread(target=c.run) for c in collectors]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert state["max"] == 1, state
+
+
 if __name__ == "__main__":
     n = 0
     for name, fn in sorted(globals().items()):

@@ -18,6 +18,11 @@ resources:
   # stable public URL: orbits.eks-cm-svcs-prod-ue2.aws.corp.intranet (nginx class, UI+API only; sip.* redirects)
   - ingress.yaml
 
+patches:
+  # Storage AI chat via the sandbox LLM proxy, as on dev (until cloud compute exists).
+  # Reachability from prod EKS pods checked 2026-12-01: :11435 (proxy) and :2000 (KeePass).
+  - path: patch-chat.yaml
+
 labels:
   - pairs:
       app.kubernetes.io/part-of: sip

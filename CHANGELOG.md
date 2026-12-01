@@ -12,6 +12,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Changed
+- **Storage AI assistant enabled on prod**, with the same settings as dev
+  (`deploy/overlays/prod/patch-chat.yaml`): the sandbox LLM proxy, data-dictionary hybrid
+  retrieval, the intent router and the answer cache. Prod EKS pods reach the proxy (`:11435`) and
+  its KeePass broker (`:2000`); checked 2026-12-01 with a throwaway pod.
 - **Dev runs on AWS Postgres** (`stormart01p`), phase 3 of
   [docs/postgres-migration.md](docs/postgres-migration.md).
   - `deploy/overlays/dev/patch-postgres.yaml` sets `DB_ENGINE=postgres`,
@@ -227,6 +231,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   AKS collector lost 11 of its 12 3PAR volume saves this way. A volume save that deadlocks is
   now retried up to 3 times with jitter; the victim's transaction is rolled back whole, so a
   re-run is safe. Alert saves are never retried (they can send notifications).
+  - **Volume saves also run one at a time per collector.** With the retry alone, the AKS
+    collector still lost 6 of 12 3PAR saves: all 12 started within a second and kept
+    deadlocking each other. Collection stays parallel; only the short database write is
+    serialised. The retry still covers collisions between the EKS and AKS collectors.
 - **Pure alerts on Postgres (dev).** The alert upsert failed on every Pure array
   (`column "resolved" is of type boolean but expression is of type integer`), so dev's Pure
   alerts stopped updating after the switch. The translator now converts
