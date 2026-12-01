@@ -23,6 +23,8 @@ resources:
 patches:
   # harden the collector for Azure Policy
   - path: patch-collector.yaml
+  # Same Postgres target as prod EKS (overlays/prod/patch-postgres.yaml).
+  - path: patch-postgres.yaml
   # strip the AWS-only tiers — collector-only on Azure
   - target: { kind: Deployment, name: usm-backend }
     patch: |

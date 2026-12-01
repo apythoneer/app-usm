@@ -1,0 +1,24 @@
+# Prod runs on the AWS RDS Postgres (stormart01p) instead of the on-prem SQL Server:
+# phase 4 of docs/postgres-migration.md. Dev has run this way since 2026-11-30.
+#
+# Interim layout until the DBA creates the orbits schema (only pgadm can): ORBITS'
+# objects live in the shared `stormart` schema as stormart."orbits__<table>". The code
+# keeps using DB_SCHEMA (orbits); the translator maps it. Moving out later is
+# scripts/pg_move_to_schema.py + clearing PG_TABLE_SCHEMA/PG_TABLE_PREFIX.
+#
+# Login: the team's `stormart` login, KeePass entry postgres_db_creds, served by the
+# in-cluster keepass-broker (checked from a prod pod 2026-12-01).
+# The AKS azure-collector carries the same settings (overlays/azure-collector).
+# Rollback: delete this patch from kustomization.yaml (DB_ENGINE falls back to mssql);
+# SQL Server keeps its data up to the cutover.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: usm-config
+data:
+  DB_ENGINE: "postgres"
+  DB_SCHEMA: "orbits"
+  PG_TABLE_SCHEMA: "stormart"
+  PG_TABLE_PREFIX: "orbits__"
+  PG_CRED_KEY: "postgres_db_creds"
+  PG_SOURCE_SCHEMA: "stormart"

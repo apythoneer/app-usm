@@ -12,6 +12,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Changed
+- **Prod runs on AWS Postgres** (`stormart01p`), phase 4 of
+  [docs/postgres-migration.md](docs/postgres-migration.md).
+  - `deploy/overlays/prod/patch-postgres.yaml` and `deploy/overlays/azure-collector/patch-postgres.yaml`
+    set `DB_ENGINE=postgres`, `DB_SCHEMA=orbits` and the interim layout (`stormart."orbits__*"`),
+    using the team's `postgres_db_creds` login. Prod EKS fetches it from the in-cluster broker,
+    the AKS collector from the on-prem broker.
+  - Cutover: collectors paused, data copied from SQL Server (all tables, 30 days of
+    `volumes_history`) and verified by row counts, then prod promoted and AKS switched.
+  - Rollback: remove the patch from both overlays; SQL Server keeps its data up to the cutover.
 - **Storage AI assistant enabled on prod**, with the same settings as dev
   (`deploy/overlays/prod/patch-chat.yaml`): the sandbox LLM proxy, data-dictionary hybrid
   retrieval, the intent router and the answer cache. Prod EKS pods reach the proxy (`:11435`) and
