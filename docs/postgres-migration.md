@@ -106,7 +106,8 @@ Constructs in use: `WITH (NOLOCK)` ×94, `GETDATE()` ×71, `TOP` ×36, `ISNULL` 
 | `= 'abc'` is case-insensitive on SQL Server, case-sensitive in Postgres | Not changed: a case-insensitive collation would break `LIKE` on Postgres 17. The app compares names in the case the collectors wrote. Watch for it during the dev soak. |
 | T-SQL date `0` (= 1900-01-01) in the bucketing idiom `DATEADD(MINUTE, DATEDIFF(MINUTE, 0, x)/N*N, 0)` | Translator makes the epoch explicit |
 | `DATEFROMPARTS(YEAR(x), 1, 1)`: `EXTRACT` returns numeric | Translator casts to int |
-| 5 BIT columns compared as `= 1` / assigned ints | Boolean columns; translator rewrites literals and casts parameters |
+| 5 BIT columns compared as `= 1` / assigned ints | Boolean columns; translator rewrites literals, parameters and `CASE … THEN 1 ELSE 0 END` results |
+| A parameter used only in `? IS [NOT] NULL` has no inferable type (psycopg sends `str` as *unknown*): `IndeterminateDatatype` | Translator casts it to text |
 | Timestamps rendered as text: 7 fraction digits vs 6 | Cosmetic (`/settings/database`) |
 | Mixed MST/UTC writers on SQL Server | Postgres is UTC everywhere. History copied from SQL Server keeps its mixed stamps; new rows are UTC. |
 
