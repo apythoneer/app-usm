@@ -9,6 +9,7 @@ The scheduler picks up all registered collectors automatically.
 import logging
 import os
 import random
+import threading
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime
@@ -18,6 +19,10 @@ from app.schemas.array import ArrayConfig
 
 
 logger = logging.getLogger("usm.collectors")
+
+
+# Serialises volume saves within this process (see BaseCollector._save_with_retry).
+_VOLUME_SAVE_LOCK = threading.Lock()
 
 
 class CollectorResult:
@@ -268,9 +273,18 @@ class BaseCollector(ABC):
         return "40001" in m or "40p01" in m or "deadlock" in m
 
     def _save_with_retry(self, data, result: "CollectorResult") -> bool:
-        attempts = self.SAVE_DEADLOCK_RETRIES if self.COLLECTOR_TYPE == "volumes" else 1
+        volumes = self.COLLECTOR_TYPE == "volumes"
+        attempts = self.SAVE_DEADLOCK_RETRIES if volumes else 1
         for attempt in range(1, attempts + 1):
-            if self.save(data, result):
+            # One volume save at a time per process: the parallel saves of a vendor's
+            # arrays deadlocked with each other on every cycle (all 12 3PARs, 2026-12-01).
+            # Collection stays parallel; only the short DB write is serialised.
+            if volumes:
+                with _VOLUME_SAVE_LOCK:
+                    saved = self.save(data, result)
+            else:
+                saved = self.save(data, result)
+            if saved:
                 return True
             last = result.errors[-1] if result.errors else ""
             if attempt == attempts or not self._is_deadlock(str(last)):
