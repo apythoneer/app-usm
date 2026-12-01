@@ -8,6 +8,8 @@ The scheduler picks up all registered collectors automatically.
 
 import logging
 import os
+import random
+import time
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -253,6 +255,32 @@ class BaseCollector(ABC):
         except Exception as e:
             self.logger.warning(f"hardware inventory write skipped (non-fatal): {e}")
 
+    # Volume saves are a delete-then-insert of one array's rows in one transaction.
+    # Collectors save many arrays in parallel, and SQL Server picks deadlock victims
+    # ("Rerun the transaction", 40001); Postgres reports 40P01. The victim's transaction
+    # is rolled back whole, so re-running it is safe. Only volumes: alert saves can send
+    # notifications, which must never repeat.
+    SAVE_DEADLOCK_RETRIES = 3
+
+    @staticmethod
+    def _is_deadlock(msg: str) -> bool:
+        m = (msg or "").lower()
+        return "40001" in m or "40p01" in m or "deadlock" in m
+
+    def _save_with_retry(self, data, result: "CollectorResult") -> bool:
+        attempts = self.SAVE_DEADLOCK_RETRIES if self.COLLECTOR_TYPE == "volumes" else 1
+        for attempt in range(1, attempts + 1):
+            if self.save(data, result):
+                return True
+            last = result.errors[-1] if result.errors else ""
+            if attempt == attempts or not self._is_deadlock(str(last)):
+                return False
+            result.errors.pop()  # retried, not a final error
+            wait = random.uniform(1.0, 3.0) * attempt
+            self.logger.warning(f"save deadlocked (attempt {attempt}/{attempts}); retrying in {wait:.1f}s")
+            time.sleep(wait)
+        return False
+
     def run(self) -> CollectorResult:
         """Execute the full collection cycle. Called by the scheduler."""
         result = CollectorResult(self.array_name, self.VENDOR, self.COLLECTOR_TYPE)
@@ -280,7 +308,7 @@ class BaseCollector(ABC):
                 except Exception as e:
                     self.logger.warning(f"severity override failed (non-fatal): {e}")
 
-            if not self.save(data, result):
+            if not self._save_with_retry(data, result):
                 raise RuntimeError("save() returned False")
 
             # Unified hardware health (health_rules.py) — one supplementary write
