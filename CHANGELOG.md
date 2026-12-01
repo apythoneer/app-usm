@@ -12,6 +12,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Changed
+- **Storage AI assistant enabled on prod**, with the same settings as dev
+  (`deploy/overlays/prod/patch-chat.yaml`): the sandbox LLM proxy, data-dictionary hybrid
+  retrieval, the intent router and the answer cache. Prod EKS pods reach the proxy (`:11435`) and
+  its KeePass broker (`:2000`); checked 2026-12-01 with a throwaway pod.
 - **Dev runs on AWS Postgres** (`stormart01p`), phase 3 of
   [docs/postgres-migration.md](docs/postgres-migration.md).
   - `deploy/overlays/dev/patch-postgres.yaml` sets `DB_ENGINE=postgres`,
