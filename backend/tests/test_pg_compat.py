@@ -47,6 +47,19 @@ def test_bit_columns():
     assert tr.params == 2 and "CAST(CAST(%s AS INT) AS BOOLEAN)" in tr.with_params
 
 
+def test_bit_column_assigned_case():
+    # Pure alerts upsert: a CASE assigned to a BIT column must yield booleans, while a
+    # CASE used in arithmetic (occurrence_count + CASE ...) stays integer.
+    out = t("UPDATE orbits_dev.messages SET closed = ?, "
+            "resolved = CASE WHEN ? IS NOT NULL AND ? != '' THEN 1 ELSE 0 END, "
+            "occurrence_count = occurrence_count + CASE WHEN resolved = 1 THEN 1 ELSE 0 END "
+            "WHERE array_name = ?")
+    assert "THEN TRUE ELSE FALSE END" in out
+    assert "CAST(%s AS TEXT) IS NULL" in out  # typed: a bare `$1 IS NULL` can't be inferred
+    assert '"occurrence_count" + CASE WHEN "resolved" = TRUE THEN 1 ELSE 0 END' in out
+    assert "THEN TRUE ELSE FALSE END" in t("UPDATE orbits_dev.messages SET resolved = (CASE WHEN x > 0 THEN 1 ELSE 0 END)")
+
+
 def test_string_concat_with_literal():
     assert "'x-' || \"array_name\"" in t("SELECT 'x-' + array_name FROM orbits_dev.t")
 

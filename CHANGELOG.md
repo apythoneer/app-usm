@@ -213,6 +213,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `cvlt_backupjobsummary` INSERT must upsert on `job_id`; flagged for PJ.)
 
 ### Fixed
+- **Pure alerts on Postgres (dev).** The alert upsert failed on every Pure array
+  (`column "resolved" is of type boolean but expression is of type integer`), so dev's Pure
+  alerts stopped updating after the switch. The translator now converts
+  `bitcol = CASE … THEN 1 ELSE 0 END` to booleans, and types parameters used only in
+  `? IS [NOT] NULL`. Prod (SQL Server) is unaffected.
 - **Collectors no longer get OOM-killed: memory limit 1 GiB → 2 GiB** (request 512 → 768 MiB)
   in `deploy/base/collector.yaml`. The prod EKS collector was OOM-killed 36 times in 9 days and
   the AKS one 71 times in 10 days, losing work mid-cycle. Quota headroom checked: prod

@@ -76,11 +76,21 @@ def _is_bit_col(node: Any) -> bool:
 
 def _as_bool(node: exp.Expression) -> exp.Expression:
     """0/1 literal -> FALSE/TRUE; a parameter -> CAST(CAST(? AS INT) AS BOOLEAN) so
-    both Python ints and bools work."""
+    both Python ints and bools work; CASE ... THEN 1 ELSE 0 END -> each result converted."""
     if isinstance(node, exp.Literal) and not node.is_string and node.this in ("0", "1"):
         return exp.Boolean(this=node.this == "1")
     if isinstance(node, exp.Placeholder):
         return exp.Cast(this=exp.Cast(this=node, to=exp.DataType.build("INT")), to=exp.DataType.build("BOOLEAN"))
+    if isinstance(node, exp.Paren):
+        node.set("this", _as_bool(node.this))
+        return node
+    if isinstance(node, exp.Case):
+        for branch in node.args.get("ifs") or []:
+            if branch.args.get("true") is not None:
+                branch.set("true", _as_bool(branch.args["true"]))
+        if node.args.get("default") is not None:
+            node.set("default", _as_bool(node.args["default"]))
+        return node
     return node
 
 
@@ -176,6 +186,12 @@ def _rewrite(node: exp.Expression) -> exp.Expression:
     # OUTPUT INSERTED.id -> RETURNING id
     if isinstance(node, exp.Column) and (node.table or "").upper() in ("INSERTED", "DELETED"):
         return exp.column(node.name)
+
+    # `? IS [NOT] NULL`: Postgres can't infer a type for a parameter used only there
+    # (psycopg sends str as "unknown") -> IndeterminateDatatype. Give it one.
+    if isinstance(node, exp.Is) and isinstance(node.this, exp.Placeholder):
+        node.set("this", exp.Cast(this=node.this, to=exp.DataType.build("TEXT")))
+        return node
 
     # BIT columns compared/assigned to 0/1 or a parameter
     if isinstance(node, (exp.EQ, exp.NEQ)):
