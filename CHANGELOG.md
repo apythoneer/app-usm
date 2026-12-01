@@ -25,6 +25,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Collector zones: each array is polled by exactly one collector.** Until now the AWS (EKS) and
+  Azure (AKS) collectors both polled every array. EKS timed out on the ~30 arrays it can't reach,
+  both wrote the same rows, and the fleet-wide jobs (daily stats, cleanups, inventory sync,
+  capacity alerts) ran twice.
+  - New `managed_arrays.collector_zone`; empty = home zone `aws`.
+  - New `COLLECTOR_ZONE` setting: `aws` on EKS, `azure` on AKS.
+  - Only the home zone runs the fleet-wide jobs.
+  - Set an array's zone via `PUT /arrays/managed/{name}`.
+  - Routing and the `azure` list are in `docs/SIP-deployment-architecture.md` §3.
 - **Postgres: interim table layout, so dev can move before the new schemas exist.**
   Only the database owner can create schemas in `stormart01p`, but the team's `stormart`
   login can create tables in the `stormart` schema.

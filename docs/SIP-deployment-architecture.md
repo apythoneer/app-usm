@@ -51,6 +51,26 @@ Driven by the proven reachability matrix (§6). Each array is collected from the
 
 The AKS collector writes back to the AWS Postgres (proven reachable from AKS pods at 5432).
 
+**How it's enforced: collector zones.** Each array has `managed_arrays.collector_zone`; empty
+means the home zone `aws`. Each collector deployment sets `COLLECTOR_ZONE` and polls only its
+zone's arrays: `aws` in `deploy/base/collector.yaml` (EKS dev + prod) and `azure` in
+`overlays/azure-collector`. Only the home-zone collector runs the fleet-wide jobs (daily stats,
+history/alert cleanup, inventory sync, capacity alerts). With `COLLECTOR_ZONE` unset, a collector
+polls everything (the old behaviour). Change an array's zone with
+`PUT /api/v1/arrays/managed/{name}` and `{"collector_zone": "azure"}` (`""` = home zone). Collectors
+pick the change up within their array-cache TTL.
+
+`azure`, measured 2026-12-01 from 2 h of collector logs (EKS failed, AKS succeeded):
+
+| Arrays | Why AWS can't |
+|---|---|
+| Pure CBS `purecbs-gp-prod-eus2-02…05, 07…14`, `purecbs-gp-prod-cus-01` (13) | Azure network |
+| CVOs `NetappCVOGPProdEUS201`, `NetAppCVOETLPRODEUS202`, `NetAppCVOARCProdEUS203`, `NetappCVOInformaticaNonProdCUS01`, `NetappGPCVOPdAWSUSE2A` (5) | Azure network (and the last one's name and IP don't resolve or route from EKS) |
+| 3PARs `01mr 054d 24vf 24wb 2bja 32w9 32wa 3fr9 3vbe a4b7 a50Z a5gd` (12) | WSAPI port 8080 times out from AWS; it answers from AKS in ~60–200 ms. Primera/Alletra on 443 work from AWS and stay there. |
+
+The 9 arrays unreachable from both (5 GCP + 1 AWS DR CVO, 3 StorageGRIDs with missing KeePass
+entries) stay in the home zone.
+
 ---
 
 ## 4. CI/CD pipeline

@@ -143,6 +143,7 @@ class ArrayConfig(BaseModel):
     site: Optional[str] = None           # physical/cloud site
     array_fqdn: Optional[str] = None     # FQDN for API connections
     mgmt_ip: Optional[str] = None        # management IP
+    collector_zone: Optional[str] = None  # which collector polls it (None = home zone)
     tags: dict[str, str] = Field(default_factory=dict)
 
 
@@ -171,6 +172,7 @@ class ManagedArray(BaseModel):
     eosl_date: Optional[str] = None
     maint_end_date: Optional[str] = None
     mgmt_ip: Optional[str] = None
+    collector_zone: Optional[str] = None
     monitoring_status: Optional[str] = None
     dim_sync_at: Optional[str] = None
     created_at: Optional[str] = None
@@ -193,6 +195,8 @@ class ManagedArrayUpdate(BaseModel):
     enabled: Optional[bool] = None
     array_fqdn: Optional[str] = None
     mgmt_ip: Optional[str] = None
+    # "" clears it (back to the home zone)
+    collector_zone: Optional[str] = None
     monitoring_status: Optional[str] = None
 
 
