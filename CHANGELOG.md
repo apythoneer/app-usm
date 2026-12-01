@@ -222,6 +222,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `cvlt_backupjobsummary` INSERT must upsert on `job_id`; flagged for PJ.)
 
 ### Fixed
+- **Volume saves retry on database deadlocks.** Collectors save many arrays' volumes in
+  parallel, and SQL Server picks deadlock victims ("rerun the transaction"). On 2026-12-01 the
+  AKS collector lost 11 of its 12 3PAR volume saves this way. A volume save that deadlocks is
+  now retried up to 3 times with jitter; the victim's transaction is rolled back whole, so a
+  re-run is safe. Alert saves are never retried (they can send notifications).
 - **Pure alerts on Postgres (dev).** The alert upsert failed on every Pure array
   (`column "resolved" is of type boolean but expression is of type integer`), so dev's Pure
   alerts stopped updating after the switch. The translator now converts
