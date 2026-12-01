@@ -177,5 +177,11 @@ don't touch the database.
 | 4 | **Prod cutover:** fix the `azure-prod` runner first; freeze, final copy, switch prod EKS + AKS to `orbits`, stop the sandbox collector | prod verified; SQL Server read-only |
 | 5 | Retire SQL Server: remove `pyodbc`, the ODBC driver and the translation layer; write native Postgres SQL | no SQL Server connections for 2 weeks |
 
+**Phase 4 status (2026-12-01):** prod EKS and the AKS collector switch to `stormart."orbits__*"`
+(`deploy/overlays/{prod,azure-collector}/patch-postgres.yaml`). The AKS collector is still
+updated by hand (the `azure-prod` runner is offline), so its ConfigMap gets the same keys via
+`kubectl patch`. Volume-history retention stays at 180 days for now; only 30 days are copied, so
+the decision isn't needed until the window fills (~2027-05).
+
 Rollback until phase 5: set `DB_ENGINE=mssql` and redeploy. SQL Server keeps its data
 until it's retired.

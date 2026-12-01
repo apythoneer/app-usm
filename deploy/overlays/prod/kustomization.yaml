@@ -22,6 +22,8 @@ patches:
   # Storage AI chat via the sandbox LLM proxy, as on dev (until cloud compute exists).
   # Reachability from prod EKS pods checked 2026-12-01: :11435 (proxy) and :2000 (KeePass).
   - path: patch-chat.yaml
+  # AWS Postgres (stormart01p), interim layout stormart."orbits__*" (phase 4, 2026-12-01).
+  - path: patch-postgres.yaml
 
 labels:
   - pairs:
