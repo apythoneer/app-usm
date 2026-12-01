@@ -6,8 +6,12 @@ Deadlock retry for collector saves (BaseCollector._save_with_retry).
 
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+# BaseCollector writes per-collector log files to LOG_DIR (default /app/logs/collectors,
+# not writable in CI): use a throwaway directory.
+os.environ["LOG_DIR"] = tempfile.mkdtemp(prefix="orbits-test-logs-")
 
 from app.collectors import base  # noqa: E402
 from app.schemas.array import ArrayConfig  # noqa: E402
