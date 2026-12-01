@@ -18,6 +18,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from app.collectors.registry import CollectorRegistry, load_all_collectors
 from app.schemas.array import ArrayConfig
+from app.collectors.zones import in_my_zone, runs_fleet_jobs
 from app.core.config import get_settings
 
 logger = logging.getLogger("usm.scheduler")
@@ -55,13 +56,18 @@ def load_arrays() -> List[ArrayConfig]:
     # Try DB first
     try:
         from app.db.session import get_db_cursor, rows_to_dicts
-        with get_db_cursor() as cursor:
-            cursor.execute(
-                f"SELECT array_name, vendor, group_label, enabled, cred_key, "
-                f"model, site, array_fqdn, mgmt_ip "
-                f"FROM {settings.db_schema}.managed_arrays"
-            )
-            rows = rows_to_dicts(cursor, cursor.fetchall())
+        cols = ("array_name, vendor, group_label, enabled, cred_key, "
+                "model, site, array_fqdn, mgmt_ip")
+        try:
+            with get_db_cursor() as cursor:
+                cursor.execute(f"SELECT {cols}, collector_zone FROM {settings.db_schema}.managed_arrays")
+                rows = rows_to_dicts(cursor, cursor.fetchall())
+        except Exception as e:
+            # Column not migrated yet (an older collector owns the schema): poll as before.
+            logger.warning(f"managed_arrays.collector_zone unavailable ({str(e)[:120]}); ignoring zones")
+            with get_db_cursor() as cursor:
+                cursor.execute(f"SELECT {cols} FROM {settings.db_schema}.managed_arrays")
+                rows = rows_to_dicts(cursor, cursor.fetchall())
         if rows:
             arrays = []
             for r in rows:
@@ -82,6 +88,7 @@ def load_arrays() -> List[ArrayConfig]:
                         site=r.get("site"),
                         array_fqdn=r.get("array_fqdn"),
                         mgmt_ip=r.get("mgmt_ip"),
+                        collector_zone=(r.get("collector_zone") or None),
                     ))
                 except Exception as e:
                     logger.debug(f"Skipping array '{r.get('array_name', '?')}': {e}")
@@ -141,7 +148,7 @@ async def run_collector_job(vendor: str, collector_type: str):
     # from a collection storm that connect can take tens of seconds, freezing
     # /ping and every API request until it returns. Offload it to a thread.
     all_arrays = await loop.run_in_executor(None, load_arrays)
-    arrays = [a for a in all_arrays if a.vendor == vendor and a.enabled]
+    arrays = [a for a in all_arrays if a.vendor == vendor and a.enabled and in_my_zone(a)]
 
     if not arrays:
         logger.debug(f"No {vendor} arrays enabled for {collector_type}")
@@ -199,7 +206,7 @@ def build_scheduler() -> AsyncIOScheduler:
     keys = [settings.pg_cred_key if settings.db_engine.lower().startswith("postgres") and settings.pg_cred_key
             else settings.sql_cred_key]
     for arr in arrays:
-        if not arr.enabled:
+        if not arr.enabled or not in_my_zone(arr):
             continue
         if arr.vendor not in registered_vendors:
             continue
@@ -245,38 +252,8 @@ def build_scheduler() -> AsyncIOScheduler:
         )
         logger.info(f"Scheduled {job_id} every {interval}s (offset +{offset}s)")
 
-    # Daily aggregation — runs at 00:05 UTC to capture full previous day
-    scheduler.add_job(
-        _run_daily_stats,
-        trigger=CronTrigger(hour=0, minute=5, timezone="UTC"),
-        id="daily_stats",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-    )
-    logger.info("Scheduled daily_stats at 00:05 UTC")
-
-    # History cleanup — runs at 01:00 UTC, keeps 7 days by default
-    scheduler.add_job(
-        _run_history_cleanup,
-        trigger=CronTrigger(hour=1, minute=0, timezone="UTC"),
-        id="history_cleanup",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-    )
-    logger.info("Scheduled history_cleanup at 01:00 UTC")
-
-    # Alert cleanup — purge resolved alerts older than alert_purge_days (default 30)
-    scheduler.add_job(
-        _run_alert_cleanup,
-        trigger=CronTrigger(hour=2, minute=0, timezone="UTC"),
-        id="alert_cleanup",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-    )
-    logger.info("Scheduled alert_cleanup at 02:00 UTC")
+    logger.info(f"Collector zone: {settings.collector_zone or 'all'} "
+                f"(home {settings.collector_home_zone}); fleet-wide jobs: {runs_fleet_jobs()}")
 
     # Credential refresh — midnight UTC, re-fetch all cached KeePass credentials
     scheduler.add_job(
@@ -289,36 +266,70 @@ def build_scheduler() -> AsyncIOScheduler:
     )
     logger.info("Scheduled credential_refresh at 00:00 UTC")
 
-    # Inventory sync — 03:00 UTC, sync arrays from DimStorageFinance
-    scheduler.add_job(
-        _run_inventory_sync,
-        trigger=CronTrigger(hour=3, minute=0, timezone="UTC"),
-        id="inventory_sync",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-    )
-    logger.info("Scheduled inventory_sync at 03:00 UTC")
-
-    # Capacity alerting — per-array threshold crossings + fleet projected-full,
-    # runs every CAPACITY_ALERT_CHECK_INTERVAL_HOURS (default 12h). First run
-    # is delayed 2 minutes after startup so metrics_current/daily_stats have
-    # had a chance to populate.
-    if settings.capacity_alerts_enabled:
+    if runs_fleet_jobs():
+        # Daily aggregation — runs at 00:05 UTC to capture full previous day
         scheduler.add_job(
-            _run_capacity_alerts,
-            trigger=IntervalTrigger(
-                hours=settings.capacity_alert_check_interval_hours,
-                start_date=datetime.now() + timedelta(minutes=2),
-            ),
-            id="capacity_alerts",
+            _run_daily_stats,
+            trigger=CronTrigger(hour=0, minute=5, timezone="UTC"),
+            id="daily_stats",
             replace_existing=True,
             max_instances=1,
             coalesce=True,
         )
-        logger.info(
-            f"Scheduled capacity_alerts every {settings.capacity_alert_check_interval_hours}h"
+        logger.info("Scheduled daily_stats at 00:05 UTC")
+
+        # History cleanup — runs at 01:00 UTC, keeps 7 days by default
+        scheduler.add_job(
+            _run_history_cleanup,
+            trigger=CronTrigger(hour=1, minute=0, timezone="UTC"),
+            id="history_cleanup",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
         )
+        logger.info("Scheduled history_cleanup at 01:00 UTC")
+
+        # Alert cleanup — purge resolved alerts older than alert_purge_days (default 30)
+        scheduler.add_job(
+            _run_alert_cleanup,
+            trigger=CronTrigger(hour=2, minute=0, timezone="UTC"),
+            id="alert_cleanup",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+        logger.info("Scheduled alert_cleanup at 02:00 UTC")
+
+        # Inventory sync — 03:00 UTC, sync arrays from DimStorageFinance
+        scheduler.add_job(
+            _run_inventory_sync,
+            trigger=CronTrigger(hour=3, minute=0, timezone="UTC"),
+            id="inventory_sync",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+        logger.info("Scheduled inventory_sync at 03:00 UTC")
+
+        # Capacity alerting — per-array threshold crossings + fleet projected-full,
+        # runs every CAPACITY_ALERT_CHECK_INTERVAL_HOURS (default 12h). First run
+        # is delayed 2 minutes after startup so metrics_current/daily_stats have
+        # had a chance to populate.
+        if settings.capacity_alerts_enabled:
+            scheduler.add_job(
+                _run_capacity_alerts,
+                trigger=IntervalTrigger(
+                    hours=settings.capacity_alert_check_interval_hours,
+                    start_date=datetime.now() + timedelta(minutes=2),
+                ),
+                id="capacity_alerts",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+            logger.info(
+                f"Scheduled capacity_alerts every {settings.capacity_alert_check_interval_hours}h"
+            )
 
     return scheduler
 

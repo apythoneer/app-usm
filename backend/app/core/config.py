@@ -46,6 +46,13 @@ class Settings(BaseSettings):
     # split into an api-only + collector container is opt-in via compose.
     run_scheduler: bool = Field(default=True, alias="RUN_SCHEDULER")
 
+    # Collector routing. Each array belongs to one network zone (managed_arrays.collector_zone;
+    # empty = COLLECTOR_HOME_ZONE). A collector with COLLECTOR_ZONE set polls only that zone's
+    # arrays; only the home-zone collector runs the fleet-wide jobs (daily stats, cleanups,
+    # inventory sync, capacity alerts). Empty COLLECTOR_ZONE = poll everything (legacy).
+    collector_zone: str = Field(default="", alias="COLLECTOR_ZONE")
+    collector_home_zone: str = Field(default="aws", alias="COLLECTOR_HOME_ZONE")
+
     # API
     api_v1_prefix: str = "/api/v1"
     cors_origins: List[str] = ["http://localhost:5173", "http://localhost:3000"]

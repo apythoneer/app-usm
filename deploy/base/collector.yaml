@@ -34,6 +34,9 @@ spec:
           env:
             - { name: RUN_SCHEDULER, value: "true" }
             - { name: DB_QUERY_TIMEOUT, value: "120" }
+            # Poll only arrays routed to this collector's network zone (managed_arrays.
+            # collector_zone; empty = home zone "aws"). The AKS overlay sets "azure".
+            - { name: COLLECTOR_ZONE, value: "aws" }
           readinessProbe:
             httpGet: { path: /health/ready, port: 8001 }
             initialDelaySeconds: 20

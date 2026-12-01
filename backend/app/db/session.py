@@ -999,6 +999,7 @@ def init_database() -> None:
             ("eosl_date",        "DATE"),
             ("maint_end_date",   "DATE"),
             ("mgmt_ip",          "NVARCHAR(50)"),
+            ("collector_zone",   "NVARCHAR(20)"),   # COLLECTOR_ZONE routing; NULL = home zone
             ("dim_sync_at",      "DATETIME2"),
             ("monitoring_status","NVARCHAR(50) DEFAULT 'unknown'"),
         ]
@@ -1210,6 +1211,10 @@ def _init_postgres() -> None:
                                   f"(provider = icu, locale = 'und', rules = '{rules}')")
         for stmt in _pg_statements("postgres_schema.sql"):
             cursor.execute_native(stmt)
+        # Columns added after the schema file was generated (no-op once it includes them).
+        managed = f'"{schema}"."{physical_name("managed_arrays")}"'
+        cursor.execute_native(f'ALTER TABLE {managed} ADD COLUMN IF NOT EXISTS "collector_zone" '
+                              f'varchar(20) COLLATE "{schema}"."{collation}"')
     # Views over the shared CMS tables: optional (the chat explains without them),
     # and they need SELECT on the source schema, so a failure here isn't fatal.
     for stmt in _pg_statements("postgres_cms_views.sql"):

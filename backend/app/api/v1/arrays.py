@@ -6,6 +6,7 @@ Includes managed-array CRUD (add/update/delete/verify) for the Settings UI.
 import json
 import logging
 import os
+import re
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
@@ -354,6 +355,7 @@ def _row_to_managed(row: dict) -> ManagedArray:
         eosl_date=str(row["eosl_date"]) if row.get("eosl_date") else None,
         maint_end_date=str(row["maint_end_date"]) if row.get("maint_end_date") else None,
         mgmt_ip=row.get("mgmt_ip"),
+        collector_zone=row.get("collector_zone"),
         monitoring_status=row.get("monitoring_status"),
         dim_sync_at=str(row["dim_sync_at"]) if row.get("dim_sync_at") else None,
         created_at=str(row["created_at"]) if row.get("created_at") else None,
@@ -425,6 +427,12 @@ async def update_managed_array(array_name: str, body: ManagedArrayUpdate):
         if body.monitoring_status is not None:
             sets.append("monitoring_status = ?")
             params.append(body.monitoring_status)
+        if body.collector_zone is not None:
+            zone = body.collector_zone.strip().lower()
+            if zone and not re.fullmatch(r"[a-z0-9-]{1,20}", zone):
+                raise HTTPException(status_code=400, detail="collector_zone: 1-20 chars of a-z, 0-9, -")
+            sets.append("collector_zone = ?")
+            params.append(zone or None)
         if not sets:
             raise HTTPException(status_code=400, detail="Nothing to update")
         sets.append("updated_at = GETDATE()")

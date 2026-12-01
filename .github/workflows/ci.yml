@@ -37,6 +37,7 @@ jobs:
         run: |
           pip install -q "pydantic>=2.5" "pydantic-settings>=2.1" "$(grep '^sqlglot' requirements.txt)"
           python tests/test_pg_compat.py
+          python tests/test_collector_zones.py
 
   frontend-check:
     runs-on: ubuntu-latest
