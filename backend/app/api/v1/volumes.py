@@ -85,6 +85,7 @@ async def list_volumes(
     sort_dir: str = Query(default="asc"),
 ):
     result = await run_in_threadpool(_fetch_volumes, array_name, search, vendor, limit, offset, sort_by, sort_dir)
+    await run_in_threadpool(_attach_notes, result["rows"])
     return {
         "total": result["total"],
         "limit": limit,
@@ -99,23 +100,63 @@ async def update_volume_notes(
     volume_name: str = Query(...),
     body: NoteUpdate = None,
 ):
-    """Update the notes field for a specific volume."""
-    notes = body.notes if body else None
+    """Set (or, with an empty note, clear) the note on a volume.
+
+    Notes live in volume_notes, not volumes_cache: four vendors' collectors replace
+    their volumes_cache rows every 30 minutes, which erased the note each cycle."""
+    notes = (body.notes if body else None) or None
 
     def _update(an: str, vn: str, n: Optional[str]):
         with get_db_cursor() as cursor:
             cursor.execute(
-                f"UPDATE {SCHEMA}.volumes_cache SET notes=? WHERE array_name=? AND volume_name=?",
+                f"SELECT COUNT(*) FROM {SCHEMA}.volumes_cache WHERE array_name=? AND volume_name=?",
+                (an, vn),
+            )
+            if not cursor.fetchone()[0]:
+                return False
+            if n is None or not n.strip():
+                cursor.execute(
+                    f"DELETE FROM {SCHEMA}.volume_notes WHERE array_name=? AND volume_name=?",
+                    (an, vn),
+                )
+                return True
+            cursor.execute(
+                f"UPDATE {SCHEMA}.volume_notes SET note=?, updated_at=GETDATE() "
+                f"WHERE array_name=? AND volume_name=?",
                 (n, an, vn),
             )
-            if cursor.rowcount == 0:
-                return False
+            if not cursor.rowcount:
+                cursor.execute(
+                    f"INSERT INTO {SCHEMA}.volume_notes (array_name, volume_name, note, updated_at) "
+                    f"VALUES (?, ?, ?, GETDATE())",
+                    (an, vn, n),
+                )
             return True
 
     ok = await run_in_threadpool(_update, array_name, volume_name, notes)
     if not ok:
         raise HTTPException(status_code=404, detail="Volume not found")
     return {"success": True}
+
+
+def _attach_notes(rows: list) -> None:
+    """Set each volume row's `notes` from volume_notes (one query per page).
+    On failure the rows keep volumes_cache.notes (legacy column)."""
+    arrays = sorted({r.get("array_name") for r in rows if r.get("array_name")})
+    if not arrays:
+        return
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                f"SELECT array_name, volume_name, note FROM {SCHEMA}.volume_notes WITH (NOLOCK) "
+                f"WHERE array_name IN ({','.join('?' * len(arrays))})",
+                arrays,
+            )
+            found = {(a, v): n for a, v, n in cursor.fetchall()}
+    except Exception:
+        return
+    for r in rows:
+        r["notes"] = found.get((r.get("array_name"), r.get("volume_name")))
 
 
 def _safe_json(val) -> list:

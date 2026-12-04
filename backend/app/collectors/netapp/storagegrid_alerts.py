@@ -30,6 +30,7 @@ from app.db.session import get_db_cursor
 from app.services.notification import send_teams_alert
 from app.collectors.alert_utils import (
     opened_recently, resolve_absent_alerts, dispatch_datadog_new, push_datadog_resolutions,
+    normalize_severity,
 )
 from app.core.config import get_settings
 from app.schemas.array import ArrayConfig
@@ -40,15 +41,9 @@ SCHEMA = settings.db_schema
 
 ALERT_SEVERITIES = {"critical", "warning"}
 
-# StorageGrid alarm/alert severity -> USM severity. 'major' is a genuine problem
-# (e.g. a downed network link) so it surfaces as a warning; minor/notice are info.
-_SEVERITY_MAP = {
-    "critical": "critical",
-    "major": "warning",
-    "minor": "info",
-    "notice": "info",
-    "info": "info",
-}
+# StorageGrid alarm/alert severity (critical / major / minor / notice) -> USM severity
+# via the shared scale (alert_utils.normalize_severity): major and minor are faults
+# (warning), notice is info.
 
 # Human labels for the most common legacy alarm attribute codes; unmapped codes
 # fall through to the raw code so nothing is dropped.
@@ -94,15 +89,15 @@ class StorageGridAlertsCollector(BaseCollector):
 
     def collect(self) -> Dict[str, Any]:
         messages: List[Dict] = []
-        any_ok = False
+        ok_sources: List[str] = []   # component_type of each source that answered
 
         # ---- Legacy alarms (validated live) ----------------------------------
         alarms = self.client.get("grid/alarms")
         if alarms is not None:
-            any_ok = True
+            ok_sources.append("alarm")
             for a in (alarms.get("data") or []):
                 code = a.get("attributeCode") or "ALARM"
-                sev = _SEVERITY_MAP.get((a.get("severity") or "").lower(), "info")
+                sev = normalize_severity(a.get("severity"))
                 # sourceId identifies the NODE/source, not the alarm — one node emits
                 # many attribute alarms that share a sourceId. Key the message_id on
                 # source + attributeCode + attributeIndex so distinct alarms don't
@@ -130,9 +125,9 @@ class StorageGridAlertsCollector(BaseCollector):
         # ---- New alert system (defensive; 0 rows on the current version) ------
         alerts = self.client.get("grid/alerts")
         if alerts is not None:
-            any_ok = True
+            ok_sources.append("alert")
             for a in (alerts.get("data") or []):
-                sev = _SEVERITY_MAP.get((a.get("severity") or "").lower(), "info")
+                sev = normalize_severity(a.get("severity"))
                 ident = str(a.get("id") or a.get("name") or a.get("ruleId") or "")
                 node = a.get("nodeName") or a.get("node") or ""
                 event = a.get("summary") or a.get("message") or a.get("name") or "StorageGrid alert"
@@ -152,7 +147,8 @@ class StorageGridAlertsCollector(BaseCollector):
                 })
 
         logger.info(f"[{self.array_name}] {len(messages)} StorageGrid alerts/alarms collected")
-        return {"messages": messages, "fetch_ok": any_ok}
+        return {"messages": messages, "fetch_ok": bool(ok_sources), "ok_sources": ok_sources,
+                "all_sources_ok": len(ok_sources) == 2}
 
     def save(self, data: Dict[str, Any], result: CollectorResult) -> bool:
         messages = data.get("messages", [])
@@ -206,11 +202,20 @@ class StorageGridAlertsCollector(BaseCollector):
             # set. Stored as vendor='netapp' (like storagegrid_metrics), so resolve
             # by (array_name, 'netapp'); this SG node is never touched by the ONTAP
             # netapp collector, so the scope is exactly this node's alarms.
+            # Per source (alarms vs alerts): a failed source must not resolve the
+            # other's rows, which then reopen and re-page next cycle.
             if data.get("fetch_ok"):
                 try:
+                    ids = [m["message_id"] for m in messages]
+                    sources = data.get("ok_sources") or ["alarm", "alert"]
                     with get_db_cursor() as cursor:
-                        resolve_absent_alerts(cursor, SCHEMA, self.array_name, "netapp",
-                                              [m["message_id"] for m in messages])
+                        if len(sources) == 2:
+                            resolve_absent_alerts(cursor, SCHEMA, self.array_name, "netapp", ids)
+                        else:
+                            for src in sources:
+                                resolve_absent_alerts(cursor, SCHEMA, self.array_name, "netapp", ids,
+                                                      scope_where=" AND component_type=?",
+                                                      scope_params=(src,))
                 except Exception as e:
                     logger.warning(f"[{self.array_name}] absence-resolve failed (non-fatal): {e}")
                 push_datadog_resolutions(SCHEMA, self.array_name, "netapp")

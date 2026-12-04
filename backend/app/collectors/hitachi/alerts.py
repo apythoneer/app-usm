@@ -18,6 +18,7 @@ from app.db.session import get_db_cursor
 from app.services.notification import send_teams_alert
 from app.collectors.alert_utils import (
     opened_recently, resolve_absent_alerts, dispatch_datadog_new, push_datadog_resolutions,
+    normalize_severity,
 )
 from app.core.config import get_settings
 from app.schemas.array import ArrayConfig
@@ -28,14 +29,8 @@ SCHEMA = settings.db_schema
 
 ALERT_SEVERITIES = {"critical", "warning"}
 
-# VSP errorLevel -> USM severity (per the CM REST alerts doc):
-#   Acute/Serious = failures, Moderate = warning, Service = informational.
-_SEVERITY_MAP = {
-    "Acute": "critical",
-    "Serious": "critical",
-    "Moderate": "warning",
-    "Service": "info",
-}
+# VSP errorLevel (Acute/Serious = failures, Moderate = warning, Service =
+# informational) -> USM severity via the shared scale (alert_utils.normalize_severity).
 
 # The alerts resource is per-location; query all three. DKC allows count up to
 # 10240, CTL1/CTL2 up to 256. Alerts come back newest-first.
@@ -62,7 +57,7 @@ class HitachiAlertsCollector(BaseCollector):
 
     def collect(self) -> Dict[str, Any]:
         messages = []
-        any_ok = False
+        ok_sources = []
         # SIM alerts are stored per location; the endpoint REQUIRES ?type= and
         # defaults to only 10 rows. Query DKC/CTL1/CTL2 with a high count. A 404
         # means "no alerts of that type" (valid empty), not an error. (The old code
@@ -76,12 +71,12 @@ class HitachiAlertsCollector(BaseCollector):
                 logger.warning(f"[{self.array_name}] alerts type={typ} error: {e}")
                 continue
             if resp.status_code == 404:
-                any_ok = True
+                ok_sources.append(typ)
                 continue
             if resp.status_code != 200:
                 logger.warning(f"[{self.array_name}] alerts type={typ} -> HTTP {resp.status_code}")
                 continue
-            any_ok = True
+            ok_sources.append(typ)
             for a in resp.json().get("data", []):
                 opened = a.get("occurenceTime", "") or ""
                 # SIM alerts accumulate for years; keep only the recent window.
@@ -101,7 +96,7 @@ class HitachiAlertsCollector(BaseCollector):
                     # md5 slice can exceed that and overflow on INSERT.
                     "message_id": int(hashlib.md5(str(idx).encode()).hexdigest()[:8], 16) % 2147483647,
                     "event": (a.get("errorDetail") or a.get("errorSection") or "")[:500],
-                    "severity": _SEVERITY_MAP.get(a.get("errorLevel", ""), "info"),
+                    "severity": normalize_severity(a.get("errorLevel")),
                     "component_type": (a.get("errorSection") or "")[:100],
                     "component_name": (f"{typ}:{loc}" if loc and loc != "-" else typ)[:255],
                     "opened": opened,
@@ -112,7 +107,8 @@ class HitachiAlertsCollector(BaseCollector):
                 })
 
         logger.info(f"[{self.array_name}] {len(messages)} alerts collected (SIM, last {settings.hitachi_alert_lookback_days}d)")
-        return {"messages": messages, "fetch_ok": any_ok}
+        return {"messages": messages, "fetch_ok": bool(ok_sources), "ok_sources": ok_sources,
+                "all_sources_ok": len(ok_sources) == len(_ALERT_TYPES)}
 
     def save(self, data: Dict[str, Any], result: CollectorResult) -> bool:
         messages = data.get("messages", [])
@@ -163,11 +159,21 @@ class HitachiAlertsCollector(BaseCollector):
             # out of the array's current open set (own cursor, like netapp's
             # auto-resolve). Guarded by fetch_ok so a failed fetch can't wrongly
             # resolve everything.
+            # Per source: when one location (DKC/CTL1/CTL2) fails, only the sources
+            # that answered may resolve their own rows — resolving everything absent
+            # closed the failed source's alerts, which reopened (and re-paged) next cycle.
             if data.get("fetch_ok"):
                 try:
+                    ids = [m["message_id"] for m in messages]
                     with get_db_cursor() as cursor:
-                        resolve_absent_alerts(cursor, SCHEMA, self.array_name, "hitachi",
-                                              [m["message_id"] for m in messages])
+                        if data.get("all_sources_ok", True):
+                            resolve_absent_alerts(cursor, SCHEMA, self.array_name, "hitachi", ids)
+                        else:
+                            for typ in data.get("ok_sources") or []:
+                                resolve_absent_alerts(
+                                    cursor, SCHEMA, self.array_name, "hitachi", ids,
+                                    scope_where=" AND (component_name=? OR component_name LIKE ?)",
+                                    scope_params=(typ, f"{typ}:%"))
                 except Exception as e:
                     logger.warning(f"[{self.array_name}] absence-resolve failed (non-fatal): {e}")
 

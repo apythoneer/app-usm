@@ -475,6 +475,28 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   sends the OCI/Docker manifest `Accept` media types (ghcr serves a buildx OCI
   image index, which a bare request can't read) and is non-fatal, so it can't
   false-block a promotion whose images actually exist.
+- **Alerts: stable ids, one severity scale, no flapping; volume notes survive collection**
+  (#131).
+  - Oracle and Dell alert ids used Python's per-process `hash()`, so every pod restart re-inserted
+    every open alert under a new id, resolved the old row and re-notified Teams. Both now use a
+    stable md5 id (as Hitachi/StorageGRID do). On the first run an open row stored under the old
+    id is re-keyed (matched on array + event + opened), so the switch causes no duplicate burst.
+  - Oracle `opened` was a JavaScript date string the recency gate couldn't parse, so old problems
+    passed it; it is stored as ISO UTC now (and the gate also reads the old format).
+  - Pure alerts come from REST 2 `alerts?filter=state='open'`. The v1 `message` list is the alert
+    history (psompa03b: 60 listed, all closed, oldest 2022), which is why 822 Pure alerts showed
+    open and 3 had ever resolved; those close on the first run. Ids carry over (v2 `name` = v1 id).
+  - Dell: alerts filtered `state ne 2`, newest first, up to 2,000; severity read with Unity's real
+    enum (4 = WARNING), so the "software older than 180 days" warning is no longer critical.
+  - Hitachi (DKC/CTL1/CTL2) and StorageGRID (alarms/alerts): when one source fails, only the
+    sources that answered resolve their own rows — no more resolve/reopen/re-page cycles.
+  - One severity scale for all vendors (`alert_utils.normalize_severity`): critical / emergency /
+    alert / fatal → critical; major / minor / error / warning / degraded → warning; notice / info
+    → info. Changes: Oracle and StorageGRID `minor` and NetApp EMS `warning` are now warning (were
+    info).
+  - Volume notes moved to a `volume_notes` table (created at startup on SQL Server and Postgres;
+    any notes left in `volumes_cache` copied once). The Dell/Hitachi/HPE/Oracle volume saves
+    delete and re-insert their rows every 30 minutes, which erased every note.
 
 ### Changed
 - **Azure collector uses the on-prem USM KeePass directly** — the `azure-collector`

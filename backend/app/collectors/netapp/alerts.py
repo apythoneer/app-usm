@@ -24,12 +24,13 @@ SCHEMA = settings.db_schema
 
 ALERT_SEVERITIES = {"critical", "warning"}
 
-# Map ONTAP EMS severity → USM severity
+# Map ONTAP EMS severity → USM severity — the shared scale in
+# alert_utils.CANONICAL_SEVERITY (EMS "warning" is a warning there, not info).
 _SEVERITY_MAP = {
     "alert": "critical",
     "emergency": "critical",
     "error": "warning",
-    "warning": "info",
+    "warning": "warning",
     "notice": "info",
 }
 # Skip these entirely (too noisy)
