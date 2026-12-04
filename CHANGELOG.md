@@ -34,7 +34,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   read from `app_settings` at send time (60 s cache; an empty value disables Teams). The
   Notifications tab shows the masked current webhook, takes a new URL, can remove it, and
   disables **Send Test** while an unsaved URL is typed.
-- **HPE performance and data reduction are reported again.** The 3PAR and Primera System
+- **HPE performance and data reduction are reported again.** (#128) The 3PAR and Primera System
   Reporter endpoints the collector used (`cachestats`, `portstatisticsbyport`) return HTTP 501,
   so every HPE array stored 0 IOPS and 0 latency. Performance now comes from
   `vlunstatistics/hires;groupby:node`, with host-port `portstatistics/hires` as a fallback.
