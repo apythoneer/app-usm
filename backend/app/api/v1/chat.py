@@ -9,7 +9,7 @@ import logging
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
@@ -178,7 +178,7 @@ async def chat_feedback_post(req: FeedbackRequest):
 
 
 @router.get("/feedback")
-async def chat_feedback_review(limit: int = 50,
+async def chat_feedback_review(limit: int = Query(default=50, ge=1, le=1000),
                                only: Literal["all", "down", "fallthrough", "unrated-fallthrough"] = "all"):
     """Recent questions with route + rating, for reviewing misses."""
     return await run_in_threadpool(chat_feedback.review, limit, only)

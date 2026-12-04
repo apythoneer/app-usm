@@ -23,6 +23,15 @@ const queryClient = new QueryClient({
   },
 })
 
+// Heavy analytics reads (multi-day history scans) are exempt from the global 60 s
+// auto-refresh: their data moves slowly and the server caches them. Options set
+// on the useQuery call itself still win over these.
+const NO_POLL = { refetchInterval: false, staleTime: 10 * 60_000 } as const
+for (const key of ['capacity-history', 'top-growers', 'fleet-trend', 'top-volume-growers']) {
+  queryClient.setQueryDefaults([key], NO_POLL)
+}
+queryClient.setQueryDefaults(['volume-history-coverage'], { ...NO_POLL, staleTime: 60 * 60_000, retry: false })
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>

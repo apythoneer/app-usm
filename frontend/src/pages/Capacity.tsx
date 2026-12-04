@@ -490,7 +490,8 @@ function TopMoversTable() {
   const { data, isLoading } = useQuery<TopGrowersResponse>({
     queryKey: ['top-growers', days],
     queryFn: () => arraysApi.topGrowers(days, 20),
-    refetchInterval: 300_000,
+    refetchInterval: false, // heavy history scan; capacity moves slowly
+    staleTime: 10 * 60_000,
   })
 
   const rows = data?.data ?? []
@@ -579,14 +580,17 @@ function VolumeGrowthSection({ arrays }: { arrays: ArraySummary[] }) {
   const { data: coverage } = useQuery<VolumeHistoryCoverage>({
     queryKey: ['volume-history-coverage'],
     queryFn: () => arraysApi.volumeHistoryCoverage(),
-    refetchInterval: 300_000,
+    refetchInterval: false, // server caches it for an hour
+    staleTime: 60 * 60_000,
+    retry: false,
   })
 
   // Top movers across the fleet (or scoped to selected array).
   const { data: movers, isLoading: moversLoading } = useQuery<TopVolumeGrowersResponse>({
     queryKey: ['top-volume-growers', days, selectedArray],
     queryFn: () => arraysApi.topVolumeGrowers(days, 25, selectedArray || undefined),
-    refetchInterval: 300_000,
+    refetchInterval: false, // probes volumes_history per volume; don't poll it
+    staleTime: 10 * 60_000,
   })
 
   // Volume picker for the selected array (uses the existing paginated volumes API).

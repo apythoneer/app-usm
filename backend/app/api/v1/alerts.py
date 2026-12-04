@@ -32,46 +32,57 @@ def _fetch_alerts(
     sort_by: Optional[str] = None,
     sort_dir: str = "desc",
 ) -> dict:
-    where = ["suppressed = ?"]
+    # Filters compare case-insensitively, as SQL Server's collation did (Postgres
+    # compares text exactly, so ?severity=Critical matched nothing).
+    where = ["m.suppressed = ?"]
     params: list = [1 if suppressed else 0]
 
     if array_name:
-        where.append("array_name = ?")
+        where.append("LOWER(m.array_name) = LOWER(?)")
         params.append(array_name)
     if severity:
-        where.append("severity = ?")
+        where.append("LOWER(m.severity) = LOWER(?)")
         params.append(severity)
     if vendor:
-        where.append("vendor = ?")
+        where.append("LOWER(m.vendor) = LOWER(?)")
         params.append(vendor)
     if resolved is not None:
-        where.append("resolved = ?")
+        where.append("m.resolved = ?")
         params.append(1 if resolved else 0)
 
     where_clause = " WHERE " + " AND ".join(where)
 
     # Sorting
     direction = "DESC" if sort_dir.lower() == "desc" else "ASC"
-    if sort_by and sort_by in ALERT_SORT_COLS:
-        order = f"{sort_by} {direction}, id DESC"
+    if sort_by == "event_occurrences":
+        order = f"event_occurrences {direction}, m.id DESC"
+    elif sort_by and sort_by in ALERT_SORT_COLS:
+        order = f"m.{sort_by} {direction}, m.id DESC"
     else:
-        order = "id DESC"
+        order = "m.id DESC"
 
     # Total count
     with get_db_cursor() as cursor:
-        cursor.execute(f"SELECT COUNT(*) FROM {SCHEMA}.messages WITH (NOLOCK){where_clause}", params)
+        cursor.execute(f"SELECT COUNT(*) FROM {SCHEMA}.messages m WITH (NOLOCK){where_clause}", params)
         total = cursor.fetchone()[0]
 
     # Paginated data. event_occurrences = unified "how many times this event
     # occurred on this array" = SUM(occurrence_count) over the same (array, event)
     # signature (active + resolved), correct for both stable-id and
     # insert-per-event vendors.
+    #
+    # One grouped pass joined in, not a correlated SUM per row: that ran once for
+    # every row up to OFFSET+LIMIT (~110k-row table), so sorting by
+    # event_occurrences or paging deep took ~30 s and hit the statement timeout.
     sql = (
-        f"SELECT m.*, ("
-        f"  SELECT SUM(m2.occurrence_count) FROM {SCHEMA}.messages m2 WITH (NOLOCK) "
-        f"  WHERE m2.array_name=m.array_name AND m2.event=m.event AND m2.suppressed=0"
-        f") AS event_occurrences "
-        f"FROM {SCHEMA}.messages m WITH (NOLOCK){where_clause} "
+        f"SELECT m.*, eo.event_occurrences "
+        f"FROM {SCHEMA}.messages m WITH (NOLOCK) "
+        f"LEFT JOIN ("
+        f"  SELECT array_name, event, SUM(occurrence_count) AS event_occurrences "
+        f"  FROM {SCHEMA}.messages WITH (NOLOCK) WHERE suppressed = 0 "
+        f"  GROUP BY array_name, event"
+        f") eo ON eo.array_name = m.array_name AND eo.event = m.event"
+        f"{where_clause} "
         f"ORDER BY {order} OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
     )
     with get_db_cursor() as cursor:
@@ -88,7 +99,7 @@ async def list_alerts(
     vendor: Optional[str] = Query(default=None),
     resolved: Optional[bool] = Query(default=None),
     suppressed: bool = Query(default=False),
-    limit: int = Query(default=50, le=1000),
+    limit: int = Query(default=50, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     sort_by: Optional[str] = Query(default=None),
     sort_dir: str = Query(default="desc"),

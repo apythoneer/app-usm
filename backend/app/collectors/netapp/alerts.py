@@ -174,15 +174,19 @@ class NetAppAlertsCollector(BaseCollector):
         """Auto-resolve NetApp alerts older than alert_resolve_days (separate connection)."""
         try:
             resolve_days = settings.alert_resolve_days
+            # Sets `closed` too (as resolve_absent_alerts does), so the nightly purge,
+            # which goes by resolve time, can age these out. Translated for Postgres
+            # (UPDATE TOP -> ctid LIMIT; TRY_CAST -> NULL for unparseable `opened`).
             with get_db_cursor() as cur:
                 cur.execute(
                     f"""UPDATE TOP (5000) {SCHEMA}.messages
-                        SET resolved = 1
+                        SET resolved = 1,
+                            closed = CASE WHEN closed IS NULL OR closed = '' THEN ? ELSE closed END
                         WHERE vendor = 'netapp'
                           AND array_name = ?
                           AND resolved = 0
                           AND TRY_CAST(opened AS DATETIME2) < DATEADD(day, ?, GETDATE())""",
-                    (self.array_name, -resolve_days),
+                    (datetime.now().isoformat(), self.array_name, -resolve_days),
                 )
                 auto_resolved = cur.rowcount
             if auto_resolved:

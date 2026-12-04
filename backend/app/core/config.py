@@ -100,7 +100,9 @@ class Settings(BaseSettings):
     # Schema that holds the other teams' shared tables (DimStorageFinance, CMS*):
     # T-SQL `dbo.X` is read from `<pg_source_schema>."X"`.
     pg_source_schema: str = Field(default="stormart", alias="PG_SOURCE_SCHEMA")
-    pg_pool_max: int = Field(default=10, alias="PG_POOL_MAX")
+    # Above the collector's 16 worker threads (scheduler._executor), so a full
+    # collection round doesn't queue on the pool behind API requests.
+    pg_pool_max: int = Field(default=20, alias="PG_POOL_MAX")
     # Where ORBITS' own objects physically live in Postgres. Default: the schema named
     # DB_SCHEMA with no prefix. Interim layout until the DBA creates orbits/orbits_dev
     # (only pgadm can): PG_TABLE_SCHEMA=stormart + PG_TABLE_PREFIX=orbits_dev__, i.e.

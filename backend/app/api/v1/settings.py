@@ -12,7 +12,7 @@ from typing import Optional, List
 
 from app.core.config import get_settings
 from app.collectors.registry import CollectorRegistry
-from app.db.session import get_db_cursor, rows_to_dicts
+from app.db.session import get_db_cursor, rows_to_dicts, savepoint
 
 logger = logging.getLogger("usm.settings")
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -281,11 +281,14 @@ async def get_database_info():
         with get_db_cursor() as cursor:
             for table, ts_col in tables:
                 try:
-                    cursor.execute(
-                        f"SELECT COUNT(*), MAX(CAST({ts_col} AS NVARCHAR(50))) "
-                        f"FROM {schema}.{table}"
-                    )
-                    row = cursor.fetchone()
+                    # Savepoint: on Postgres one failing table would otherwise abort
+                    # the transaction and every later table would report an error.
+                    with savepoint(cursor, "dbinfo"):
+                        cursor.execute(
+                            f"SELECT COUNT(*), MAX(CAST({ts_col} AS NVARCHAR(50))) "
+                            f"FROM {schema}.{table}"
+                        )
+                        row = cursor.fetchone()
                     results.append({
                         "table_name": table,
                         "row_count": row[0] if row else 0,

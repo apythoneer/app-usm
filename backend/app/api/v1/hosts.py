@@ -8,7 +8,7 @@ from fastapi import APIRouter, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from app.db.session import get_db_cursor, rows_to_dicts
+from app.db.session import LIKE_ESCAPE, get_db_cursor, like_contains, like_escape, rows_to_dicts
 from app.schemas.host import HostSchema, HostGroupSchema
 from app.core.config import get_settings
 
@@ -31,15 +31,17 @@ def _fetch_hosts(
     sort_by: Optional[str] = None,
     sort_dir: str = "asc",
 ) -> dict:
+    # Case-insensitive like SQL Server's collation (Postgres compares text exactly);
+    # search wildcards are escaped, so search=% no longer matches everything.
     where, params = [], []
     if array_name:
-        where.append("array_name = ?")
+        where.append("LOWER(array_name) = LOWER(?)")
         params.append(array_name)
     if search:
-        where.append("(host_name LIKE ? OR array_name LIKE ?)")
-        params.extend([f"%{search}%", f"%{search}%"])
+        where.append(f"(host_name LIKE ? {LIKE_ESCAPE} OR array_name LIKE ? {LIKE_ESCAPE})")
+        params.extend([like_contains(search)] * 2)
     if vendor:
-        where.append("vendor = ?")
+        where.append("LOWER(vendor) = LOWER(?)")
         params.append(vendor)
 
     where_clause = (" WHERE " + " AND ".join(where)) if where else ""
@@ -67,7 +69,7 @@ def _fetch_hgroups(array_name: Optional[str]) -> List[dict]:
     with get_db_cursor() as cursor:
         if array_name:
             cursor.execute(
-                f"SELECT * FROM {SCHEMA}.host_groups_cache WITH (NOLOCK) WHERE array_name=? ORDER BY hgroup_name",
+                f"SELECT * FROM {SCHEMA}.host_groups_cache WITH (NOLOCK) WHERE LOWER(array_name)=LOWER(?) ORDER BY hgroup_name",
                 (array_name,),
             )
         else:
@@ -80,7 +82,7 @@ async def list_hosts(
     array_name: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
     vendor: Optional[str] = Query(default=None),
-    limit: int = Query(default=50, le=5000),
+    limit: int = Query(default=50, ge=1, le=5000),
     offset: int = Query(default=0, ge=0),
     sort_by: Optional[str] = Query(default=None),
     sort_dir: str = Query(default="asc"),
@@ -148,11 +150,12 @@ async def host_storage_report(body: HostStorageRequest):
                 batch = servers[i:i + batch_size]
                 # Use LIKE prefix match (case-insensitive) to find hosts
                 # HPE stores "aa16-04_ossarcp1", Pure uses "azeus2sqlbnrn45", etc.
+                # The name's own _ and % are escaped so they match literally.
                 for srv in batch:
                     cursor.execute(
                         f"SELECT host_name, array_name, volumes, vendor FROM {SCHEMA}.hosts_cache WITH (NOLOCK) "
-                        f"WHERE UPPER(host_name) LIKE UPPER(?) + '%'",
-                        (srv,),
+                        f"WHERE UPPER(host_name) LIKE UPPER(?) {LIKE_ESCAPE}",
+                        (like_escape(srv) + "%",),
                     )
                     rows_found = cursor.fetchall()
                     for row in rows_found:

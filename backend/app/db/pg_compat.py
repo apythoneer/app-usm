@@ -18,6 +18,13 @@ once (sqlglot, cached) before it runs:
   - the five SQL Server BIT columns are BOOLEAN here: `col = 1` -> `col = TRUE`,
     and a parameter compared/assigned to one is cast int -> boolean
   - dbo.X -> <PG_SOURCE_SCHEMA>."X" (the other teams' shared tables), USM -> DB_SCHEMA
+  - UPDATE/DELETE TOP (n) -> ... WHERE ctid IN (SELECT ctid ... LIMIT n)
+  - TRY_CAST(x AS <date/time or number>) -> a regex-guarded CASE that yields NULL, not an
+    error, for text that doesn't parse (Postgres' CAST is strict)
+  - ROUND(x, n) -> ROUND(CAST(x AS NUMERIC), n) (Postgres has no round(double, int))
+  - <datetime> +/- <number> -> +/- that many days as an interval
+  - LIKE -> ILIKE (SQL Server's collation compared case-insensitively)
+  - TOP n PERCENT is refused (no Postgres equivalent)
 
 Statements that are already Postgres (the schema files) go through
 PgCursor.execute_native() and are not translated.
@@ -53,11 +60,17 @@ class UntranslatableSQL(ValueError):
     """The T-SQL couldn't be translated; port that statement by hand."""
 
 
+class TransactionAborted(RuntimeError):
+    """commit() on a Postgres transaction that an earlier (caught) statement error had
+    aborted. psycopg would silently roll it back; the writes are lost, so say so."""
+
+
 @dataclass(frozen=True)
 class Translated:
     plain: str        # for execute() without parameters (no % escaping)
     with_params: str  # for execute() with parameters (% escaped, %s placeholders)
     params: int       # number of ? placeholders
+    writes: bool = True  # anything but a query (UPDATE/INSERT/DELETE/DDL/...)
 
 
 # ── translation ──────────────────────────────────────────────────────────────
@@ -111,6 +124,34 @@ def _is_utc_func(node: exp.Expression) -> bool:
     elif isinstance(node, exp.Func):
         name = node.sql_name() if hasattr(node, "sql_name") else ""
     return name.upper() in _UTC_FUNCS
+
+
+_DATETIME_TYPES = {exp.DataType.Type.DATETIME, exp.DataType.Type.DATETIME2, exp.DataType.Type.SMALLDATETIME,
+                   exp.DataType.Type.TIMESTAMP}
+_NUMERIC_TYPES = {exp.DataType.Type.INT, exp.DataType.Type.BIGINT, exp.DataType.Type.SMALLINT,
+                  exp.DataType.Type.TINYINT, exp.DataType.Type.FLOAT, exp.DataType.Type.DOUBLE,
+                  exp.DataType.Type.DECIMAL, exp.DataType.Type.MONEY, exp.DataType.Type.SMALLMONEY}
+
+
+def _is_datetime_expr(node: Any) -> bool:
+    """An expression that is certainly a datetime: GETDATE() & co, DATEADD(...), or a
+    CAST to a datetime type. (Columns aren't trusted: several `collected_at` are text.)"""
+    if isinstance(node, exp.Paren):
+        return _is_datetime_expr(node.this)
+    if _is_utc_func(node) or isinstance(node, (exp.DateAdd, exp.TsOrDsAdd)):
+        return True
+    return isinstance(node, exp.Cast) and node.to is not None and node.to.this in _DATETIME_TYPES
+
+
+def _is_day_count(node: Any) -> bool:
+    """A number literal or a parameter: what T-SQL adds to a datetime as days."""
+    if isinstance(node, (exp.Paren, exp.Neg)):
+        return _is_day_count(node.this)
+    return isinstance(node, exp.Placeholder) or (isinstance(node, exp.Literal) and not node.is_string)
+
+
+def _one_day() -> exp.Expression:
+    return exp.Interval(this=exp.Literal.string("1"), unit=exp.Var(this="DAY"))
 
 
 def physical_schema() -> str:
@@ -183,6 +224,11 @@ def _rewrite(node: exp.Expression) -> exp.Expression:
                 node.set(k, exp.Cast(this=v, to=exp.DataType.build("INT")))
         return node
 
+    # T-SQL `<datetime> - 7` means 7 days; Postgres has no timestamp - integer.
+    if isinstance(node, (exp.Add, exp.Sub)) and _is_datetime_expr(node.left) and _is_day_count(node.right):
+        node.set("expression", exp.Mul(this=_one_day(), expression=node.right.copy()))
+        return node
+
     # OUTPUT INSERTED.id -> RETURNING id
     if isinstance(node, exp.Column) and (node.table or "").upper() in ("INSERTED", "DELETED"):
         return exp.column(node.name)
@@ -249,6 +295,121 @@ def _fix_concat(tree: exp.Expression) -> exp.Expression:
     return tree
 
 
+# TRY_CAST: Postgres' CAST raises on bad input, which aborts the whole statement (one
+# odd `messages.opened` value failed every alert purge). Only text these patterns accept
+# is cast; anything else is NULL, as TRY_CAST gives on SQL Server. Bracket classes, not
+# backslashes, so the literals survive both dialects. A regex can't rule out a
+# well-formed impossible date (Feb 30); array APIs don't produce those.
+_RX_DATE = "[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+_RX_TIME = "([01]?[0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]+)?)?"
+_RX_ZONE = "(Z|[+-]([01][0-9]|2[0-3])(:?[0-5][0-9])?)"
+_RX_NAIVE = f"^{_RX_DATE}([ T]{_RX_TIME})?$"
+_RX_ZONED = f"^{_RX_DATE}[ T]{_RX_TIME} ?{_RX_ZONE}$"
+# JavaScript Date.toString(), e.g. Oracle ZFS: "Wed Sep 16 2026 13:59:25 GMT+0000 (UTC)"
+_RX_JS = ("^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
+          "(0[1-9]|[12][0-9]|3[01]) [0-9]{4} ([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9] GMT[+-][0-9]{4}")
+_TRY_DATETIME_SQL = f"""CASE
+  WHEN __v ~ '{_RX_NAIVE}' THEN CAST(__v AS TIMESTAMP)
+  WHEN __v ~ '{_RX_ZONED}' THEN CAST(CAST(__v AS TIMESTAMPTZ) AT TIME ZONE 'UTC' AS TIMESTAMP)
+  WHEN __v ~ '{_RX_JS}'
+    THEN CAST(CAST(SUBSTRING(__v, 5, 20) || ' ' || SUBSTRING(__v, 29, 5) AS TIMESTAMPTZ) AT TIME ZONE 'UTC' AS TIMESTAMP)
+END"""
+_RX_INT = "^[+-]?[0-9]{1,9}$"  # fits INT; longer digit strings go NULL rather than overflow
+_RX_BIGINT = "^[+-]?[0-9]{1,18}$"
+_RX_NUMBER = "^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$"
+_INT_TYPES = {exp.DataType.Type.INT, exp.DataType.Type.SMALLINT, exp.DataType.Type.TINYINT}
+
+
+def _try_cast_expr(node: exp.TryCast) -> Optional[exp.Expression]:
+    """The NULL-on-failure replacement for TRY_CAST(x AS type), or None to keep a plain CAST
+    (types without a guard, or an x holding a parameter, which can't be repeated)."""
+    to = node.to.this if node.to is not None else None
+    if node.this.find(exp.Placeholder) is not None:
+        return None
+    v = exp.Trim(this=exp.Cast(this=node.this.copy(), to=exp.DataType.build("TEXT")))
+    if to in _DATETIME_TYPES or to == exp.DataType.Type.DATE:
+        case = sqlglot.parse_one(_TRY_DATETIME_SQL, read="postgres")
+        if to == exp.DataType.Type.DATE:
+            case = exp.Cast(this=case, to=exp.DataType.build("DATE"))
+    elif to in _NUMERIC_TYPES:
+        rx = _RX_INT if to in _INT_TYPES else _RX_BIGINT if to == exp.DataType.Type.BIGINT else _RX_NUMBER
+        target = exp.DataType.build("DOUBLE PRECISION") if to == exp.DataType.Type.FLOAT else node.to.copy()
+        case = sqlglot.parse_one(f"CASE WHEN __v ~ '{rx}' THEN CAST(__v AS INT) END", read="postgres")
+        case.find(exp.Cast).set("to", target)
+    else:
+        return None
+    for col in list(case.find_all(exp.Column)):
+        if col.name == "__v":
+            col.replace(v.copy())
+    return case
+
+
+def _fix_try_cast(tree: exp.Expression) -> exp.Expression:
+    for node in reversed(list(tree.find_all(exp.TryCast))):
+        new = _try_cast_expr(node)
+        # No guard for this type/operand: a plain (strict) CAST, as sqlglot would emit.
+        node.replace(new if new is not None else exp.Cast(this=node.this.copy(), to=node.to.copy()))
+    return tree
+
+
+def _fix_round(tree: exp.Expression) -> exp.Expression:
+    """ROUND(x, n): Postgres only has round(numeric, int), and most of our measures are
+    DOUBLE PRECISION -> ROUND(CAST(x AS NUMERIC), n), cast back to DOUBLE PRECISION so
+    callers get a float as from SQL Server's FLOAT (not a Decimal)."""
+    for node in reversed(list(tree.find_all(exp.Round))):
+        if node.args.get("decimals") is None:
+            continue  # round(double) exists
+        inner = exp.Round(this=exp.Cast(this=node.this.copy(), to=exp.DataType.build("NUMERIC")),
+                          decimals=node.args["decimals"].copy())
+        node.replace(exp.Cast(this=inner, to=exp.DataType.build("DOUBLE PRECISION")))
+    return tree
+
+
+def _fix_like(tree: exp.Expression) -> exp.Expression:
+    """LIKE -> ILIKE: SQL Server's collation (CI_AS) made LIKE case-insensitive, and the
+    app (search boxes, chat SQL) relies on it. NOT LIKE and ESCAPE carry over."""
+    for node in reversed(list(tree.find_all(exp.Like))):
+        node.replace(exp.ILike(**{k: (v.copy() if isinstance(v, exp.Expression) else v)
+                                  for k, v in node.args.items()}))
+    return tree
+
+
+def _refuse_top_percent(tree: exp.Expression, sql: str) -> None:
+    for opts in tree.find_all(exp.LimitOptions):
+        if opts.args.get("percent"):
+            raise UntranslatableSQL(f"TOP/FETCH ... PERCENT has no Postgres equivalent: {sql[:200]!r}")
+
+
+# UPDATE TOP (n) / DELETE TOP (n): sqlglot can't parse the first and mangles the second
+# into DELETE "TOP" AS _t0("50000"). Strip the TOP before parsing, then cap the rows with
+# a ctid subquery (Postgres has no LIMIT on UPDATE/DELETE).
+_DML_TOP = re.compile(r"^(\s*(?:UPDATE|DELETE))\s+TOP\s*\(\s*([^)]*?)\s*\)", re.I)
+
+
+def _strip_dml_top(sql: str) -> tuple[str, Optional[int]]:
+    m = _DML_TOP.match(sql)
+    if not m:
+        return sql, None
+    if not m.group(2).isdigit():
+        raise UntranslatableSQL(f"UPDATE/DELETE TOP needs a literal row count: {sql[:200]!r}")
+    return m.group(1) + sql[m.end():], int(m.group(2))
+
+
+def _limit_dml(tree: exp.Expression, n: int, sql: str) -> exp.Expression:
+    """UPDATE/DELETE ... WHERE w -> ... WHERE ctid IN (SELECT ctid FROM t WHERE w LIMIT n)."""
+    if not isinstance(tree, (exp.Update, exp.Delete)) or not isinstance(tree.this, exp.Table):
+        raise UntranslatableSQL(f"TOP (n) is only translated on a plain UPDATE/DELETE: {sql[:200]!r}")
+    if tree.args.get("from_") or tree.args.get("from") or tree.args.get("using") or tree.args.get("tables"):
+        raise UntranslatableSQL(f"UPDATE/DELETE TOP (n) with FROM/USING needs a hand port: {sql[:200]!r}")
+    sub = exp.select(exp.column("ctid")).from_(tree.this.copy())
+    where = tree.args.get("where")
+    if where is not None:
+        sub = sub.where(where.this.copy())
+    sub = sub.limit(n)
+    tree.set("where", exp.Where(this=exp.column("ctid").isin(query=sub)))
+    return tree
+
+
 def _placeholders_to_sentinel(node: exp.Expression) -> exp.Expression:
     if isinstance(node, exp.Placeholder):
         return exp.to_identifier(_PH, quoted=True)
@@ -265,24 +426,34 @@ def translate(sql: str) -> Translated:
     """Translate one T-SQL statement (or batch) to Postgres. Cached per string."""
     if _PROCEDURAL.match(sql):
         raise UntranslatableSQL(f"procedural T-SQL needs a hand port: {sql.strip()[:200]!r}")
+    body, dml_top = _strip_dml_top(sql)
     try:
-        trees = [t for t in sqlglot.parse(sql, read="tsql") if t is not None]
+        trees = [t for t in sqlglot.parse(body, read="tsql") if t is not None]
     except sqlglot.errors.ParseError as e:
         raise UntranslatableSQL(f"cannot parse T-SQL: {str(e).splitlines()[0][:160]} | {sql[:200]!r}") from e
     if not trees:
         raise UntranslatableSQL(f"empty statement: {sql[:200]!r}")
     parts = []
-    for tree in trees:
+    writes = False
+    for i, tree in enumerate(trees):
         if isinstance(tree, exp.Command):
             # sqlglot couldn't model it (IF/BEGIN/DECLARE/procedural T-SQL): refuse
             # rather than send something half-translated.
             raise UntranslatableSQL(f"procedural T-SQL needs a hand port: {sql[:200]!r}")
+        _refuse_top_percent(tree, sql)
+        writes = writes or not isinstance(tree, exp.Query)
+        if i == 0 and dml_top is not None:
+            tree = _limit_dml(tree, dml_top, sql)
         # CTE names look like unqualified tables; don't map them to ORBITS objects.
         _CTE_NAMES.names = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
         try:
             tree = tree.transform(_rewrite)
         finally:
             _CTE_NAMES.names = ()
+        # Separate passes: transform() doesn't revisit the children of a replaced node.
+        tree = _fix_try_cast(tree)
+        tree = _fix_round(tree)
+        tree = _fix_like(tree)
         tree = _fix_concat(tree)
         tree = tree.transform(_placeholders_to_sentinel)
         parts.append(tree.sql(dialect="postgres", identify=True))
@@ -293,6 +464,7 @@ def translate(sql: str) -> Translated:
         plain=pg.replace(f'"{_PH}"', "%s"),
         with_params=pg.replace("%", "%%").replace(f'"{_PH}"', "%s"),
         params=n,
+        writes=writes,
     )
 
 
@@ -300,6 +472,7 @@ def translate(sql: str) -> Translated:
 
 _pool = None
 _pool_lock = threading.Lock()
+_TX_INERROR = 3  # psycopg.pq.TransactionStatus.INERROR: a statement failed, transaction aborted
 
 
 def _credentials() -> tuple[str, str]:
@@ -351,6 +524,10 @@ def reset_pool() -> None:
                 _pool = None
 
 
+# Native statements that change nothing (for PgConnection.wrote).
+_NATIVE_READ = re.compile(r"^\s*(SELECT|WITH|SHOW|EXPLAIN|SAVEPOINT|RELEASE|ROLLBACK)\b", re.I)
+
+
 class PgCursor:
     """pyodbc-shaped cursor over a psycopg cursor."""
 
@@ -371,19 +548,26 @@ class PgCursor:
             params = tuple(params[0])
         return tuple(cls._clean(v) for v in params) or None
 
+    def _mark(self, writes: bool) -> None:
+        if writes and self.connection is not None:
+            self.connection.wrote = True
+
     def execute(self, sql: str, *params: Any) -> "PgCursor":
         p = self._params(params)
         t = translate(sql)
+        self._mark(t.writes)
         self._c.execute(t.with_params if p else t.plain, p)
         return self
 
     def execute_native(self, sql: str, params: Optional[tuple] = None) -> "PgCursor":
         """Run Postgres SQL as-is (no translation)."""
+        self._mark(not _NATIVE_READ.match(sql))
         self._c.execute(sql, params)
         return self
 
     def executemany(self, sql: str, seq_of_params) -> "PgCursor":
         t = translate(sql)
+        self._mark(True)
         self._c.executemany(t.with_params, [tuple(self._clean(v) for v in p) for p in seq_of_params])
         return self
 
@@ -418,6 +602,7 @@ class PgConnection:
         self._pool = pool
         self._conn = pool.getconn()
         self._timeout = settings.db_query_timeout  # the pool's statement_timeout
+        self.wrote = False  # a write was sent in the current transaction
 
     @property
     def timeout(self) -> int:
@@ -437,9 +622,25 @@ class PgConnection:
         return PgCursor(self._conn.cursor(), self)
 
     def commit(self) -> None:
+        """Commit. On Postgres a failed statement aborts the whole transaction, even when
+        the caller caught the error, and psycopg's commit() then silently rolls back. So if
+        the transaction is aborted: roll back, and raise when it held writes (they are
+        lost). A read-only transaction has nothing to lose; that only logs."""
+        if self._conn.info.transaction_status == _TX_INERROR:
+            wrote, self.wrote = self.wrote, False
+            self._conn.rollback()
+            if wrote:
+                raise TransactionAborted(
+                    "a statement in this transaction failed (and was caught), so Postgres "
+                    "aborted it and its writes were rolled back; wrap best-effort statements "
+                    "in app.db.session.savepoint()")
+            logger.debug("read-only transaction had a failed statement; rolled back")
+            return
+        self.wrote = False
         self._conn.commit()
 
     def rollback(self) -> None:
+        self.wrote = False
         self._conn.rollback()
 
     def close(self) -> None:
