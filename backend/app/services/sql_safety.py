@@ -41,7 +41,9 @@ _ALLOWED_TABLES = {
     "metrics_current", "metrics_history", "messages",
     "volumes_cache", "hosts_cache", "host_groups_cache",
     "protection_groups_cache", "managed_arrays",
-    "daily_stats", "app_settings",
+    "daily_stats",
+    # app_settings is deliberately NOT here: it holds the Teams webhook URL, whose
+    # sig= is a credential. The assistant has no reason to read runtime config.
     # Per-volume time-series (described in the chat schema; without this entry
     # every volume-growth question is rejected by validate_sql).
     "volumes_history",

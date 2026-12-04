@@ -6,10 +6,11 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import get_settings
+from app.core.auth import require_admin_for_writes, router as auth_router
 from app.api.v1.router import router as api_v1_router
 from app.api.ext.router import router as ext_api_router
 from app.collectors.scheduler import build_scheduler
@@ -48,6 +49,15 @@ async def lifespan(app: FastAPI):
             "or set DEBUG=true for local development."
         )
 
+    # Say clearly whether admin writes are possible. Never fatal: a missing token
+    # only refuses writes (503); reads must keep working.
+    from fastapi.concurrency import run_in_threadpool
+    from app.core.auth import log_admin_token_status
+    try:
+        await run_in_threadpool(log_admin_token_status)
+    except Exception as e:
+        logger.error(f"Admin token status check failed ({type(e).__name__}); writes will be refused")
+
     db_ok = test_connection()
     logger.info(f"Database connection: {'OK' if db_ok else 'FAILED'}")
 
@@ -83,6 +93,12 @@ async def lifespan(app: FastAPI):
     scheduler = None
     if settings.run_scheduler:
         scheduler = build_scheduler()
+        # Keep the Teams webhook current in this process: a URL saved in Settings
+        # reaches the collectors within a minute, no restart (app_settings, 60s cache).
+        from app.services.notification import refresh_teams_webhook_url
+        scheduler.add_job(refresh_teams_webhook_url, "interval", seconds=60,
+                          id="teams_webhook_refresh", replace_existing=True,
+                          max_instances=1, coalesce=True)
         scheduler.start()
         app.state.scheduler = scheduler
         logger.info("Scheduler STARTED (RUN_SCHEDULER=true)")
@@ -120,7 +136,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(api_v1_router, prefix=settings.api_v1_prefix)
+# Every POST/PUT/PATCH/DELETE under /api/v1 needs the admin token, except the
+# few read-like/end-user routes in app.core.auth.OPEN_WRITES. Wired here, once,
+# so a new write route is protected by default. GETs are never checked.
+app.include_router(
+    api_v1_router,
+    prefix=settings.api_v1_prefix,
+    dependencies=[Depends(require_admin_for_writes)],
+)
+# GET /api/v1/auth/check — validates a presented admin token (no side effects).
+app.include_router(auth_router, prefix=settings.api_v1_prefix)
 # External partner API — token-authenticated, read-only (own /api/ext/v1 prefix).
 app.include_router(ext_api_router)
 

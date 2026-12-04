@@ -5,7 +5,7 @@ All config comes from environment variables / .env file
 
 from functools import lru_cache
 from typing import List
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -61,6 +61,15 @@ class Settings(BaseSettings):
     secret_key: str = Field(default="CHANGE_ME_BEFORE_PRODUCTION_USE", alias="SECRET_KEY")
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 480  # 8 hours
+
+    # Admin token for state-changing requests (POST/PUT/PATCH/DELETE under /api/v1),
+    # the interim guard until SSO lands — see app/core/auth.py and docs/admin-token.md.
+    # Resolution order: ADMIN_TOKEN (env; on k8s from the optional Secret usm-secrets),
+    # else the Password of the KeePass entry named by ADMIN_TOKEN_KEY. Neither set =
+    # writes are refused with 503 (fail closed); reads are never affected.
+    # SecretStr so the value never shows up in a repr/log of the settings object.
+    admin_token: SecretStr = Field(default=SecretStr(""), alias="ADMIN_TOKEN")
+    admin_token_key: str = Field(default="", alias="ADMIN_TOKEN_KEY")
 
     # External (partner) read-only API — /api/ext/v1. Disabled until at least one
     # key is configured. Provide as a JSON list of {name, key_sha256, scopes} via

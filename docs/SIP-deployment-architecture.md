@@ -98,6 +98,18 @@ entries) stay in the home zone.
 
 > Today's `overlays/prod` (from #68) was built for AKS with the **full** stack. It must be **split**: keep the hardening + keepass as `overlays/azure-collector` (collector only), and create a new `overlays/prod` for **AWS EKS** carrying the full app.
 
+### Secrets (`usm-secrets`)
+
+Config comes from the `usm-config` ConfigMap; secrets from the optional Secret
+**`usm-secrets`**, loaded by `usm-backend` and `usm-collector` after the ConfigMap
+(`envFrom: secretRef: {name: usm-secrets, optional: true}`, so the Secret wins).
+Created by hand per namespace, never committed. Keys:
+
+| Key | Purpose |
+|---|---|
+| `ADMIN_TOKEN` | Admin token for write actions. Without it every admin write answers 503. See [admin-token.md](admin-token.md). |
+| `SECRET_KEY` | JWT signing key (used once SSO lands). Replaces the dev value in `usm-config`. |
+
 ---
 
 ## 6. Connectivity matrix (proven this session)
