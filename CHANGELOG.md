@@ -40,7 +40,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   the failure events sent per hourly run from 165 to 116. Resolution events are unchanged.
   Ships as a new `ghcr.io/apythoneer/cvlt-backup-summary` image; deploy with the manual
   `Deploy cvlt-backup-summary` workflow.
-- **Oracle and Dell alert occurrence counts.** New one-off script
+- **Oracle and Dell alert occurrence counts.** (#134) New one-off script
   `backend/scripts/cleanup_alert_occurrences.py` (dry run by default) repairs alert history
   inflated by the old per-process alert ids: while several collectors shared one table, each
   re-opened its own copy of an alert every poll and resolved the others', so one Oracle "phone
