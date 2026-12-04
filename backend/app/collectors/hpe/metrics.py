@@ -82,47 +82,74 @@ class HPEMetricsCollector(BaseCollector):
             # Node count for uptime tracking
             metrics["uptime_str"] = f"{data.get('totalNodes', 0)} nodes"
 
-        # Overall system statistics for IOPS/latency
-        stat_data = self.client.get("systemreporter/attime/cachestats")
-        if stat_data and stat_data.get("members"):
-            members = stat_data["members"]
-            if members:
-                latest = members[-1] if isinstance(members, list) else members
-                metrics["read_iops"] = latest.get("readHits", 0)
-                metrics["write_iops"] = latest.get("writeHits", 0)
+        # Performance — host-facing VLUN statistics from System Reporter, the same
+        # basis as `statvlun`. `;groupby:node` makes the array aggregate per node,
+        # so this is a handful of members rather than one per VLUN (26k on 09rw).
+        # Values are per-second averages over the latest 5-min "hires" sample:
+        # IO = IOPS, KBytes = KiB/s, serviceTimeMS = latency in ms.
+        # (The old endpoints, attime/cachestats and attime/portstatisticsbyport,
+        # return HTTP 501 on both 3PAR and Primera, so IOPS/latency were 0 fleet-wide.)
+        metrics.update(self._performance())
 
-        # Try alternative performance stats
-        perf_data = self.client.get("systemreporter/attime/portstatisticsbyport")
-        if perf_data and perf_data.get("members"):
-            total_read_iops = 0
-            total_write_iops = 0
-            total_read_bw = 0
-            total_write_bw = 0
-            for port in perf_data["members"]:
-                total_read_iops += port.get("readIO", 0)
-                total_write_iops += port.get("writeIO", 0)
-                total_read_bw += port.get("readKBytes", 0) * 1024
-                total_write_bw += port.get("writeKBytes", 0) * 1024
-            if total_read_iops or total_write_iops:
-                metrics["read_iops"] = total_read_iops
-                metrics["write_iops"] = total_write_iops
-                metrics["read_bandwidth"] = total_read_bw
-                metrics["write_bandwidth"] = total_write_bw
-
-        # CPG (Common Provisioning Groups) for data reduction
-        cpg_data = self.client.get("cpgs")
-        if cpg_data and cpg_data.get("members"):
-            total_logical = 0
-            total_raw = 0
-            for cpg in cpg_data["members"]:
-                sa = cpg.get("SAUsage", {})
-                sd = cpg.get("SDUsage", {})
-                total_raw += sa.get("rawTotalMiB", 0) + sd.get("rawTotalMiB", 0)
-                total_logical += sa.get("totalMiB", 0) + sd.get("totalMiB", 0)
-            if total_raw and total_logical:
-                metrics["data_reduction"] = round(total_logical / total_raw, 2) if total_raw else 1
+        # Data reduction — the array's own capacity-efficiency figure from
+        # /capacity (allCapacity.allocated.volumes.capacityEfficiency.dataReduction:
+        # dedup x compression of written data). 0.0 there means "not applicable"
+        # (3PAR without dedup/compression), so leave it NULL rather than inventing
+        # a ratio. The old CPG totalMiB/rawTotalMiB was a RAID-overhead ratio
+        # (0.35-0.83), not data reduction.
+        metrics["data_reduction"] = self._data_reduction()
 
         return metrics
+
+    def _performance(self) -> Dict[str, Any]:
+        """IOPS / bandwidth / latency, or {} when System Reporter has no sample.
+
+        Unknown values are left out (written as NULL), never 0: a 0 latency would
+        drag every fleet average down and look like a real reading."""
+        def _agg(members, select=lambda m: True):
+            rows = [m for m in members or [] if select(m)]
+            if not rows:
+                return {}
+            def tot(key, d):
+                return sum(float((m.get(key) or {}).get(d) or 0) for m in rows)
+            def wavg_us(d):
+                ios = tot("IO", d)
+                if ios <= 0:
+                    return None
+                ms = sum(float((m.get("serviceTimeMS") or {}).get(d) or 0)
+                         * float((m.get("IO") or {}).get(d) or 0) for m in rows)
+                return int(round(ms / ios * 1000))
+            return {
+                "read_iops": int(round(tot("IO", "read"))),
+                "write_iops": int(round(tot("IO", "write"))),
+                "read_bandwidth": int(tot("KBytes", "read") * 1024),
+                "write_bandwidth": int(tot("KBytes", "write") * 1024),
+                "read_latency_us": wavg_us("read"),
+                "write_latency_us": wavg_us("write"),
+            }
+
+        vlun = self.client.get("systemreporter/attime/vlunstatistics/hires;groupby:node")
+        out = _agg((vlun or {}).get("members"))
+        if out:
+            return out
+        # Fallback: front-end (host) port statistics. Port type 1 = host FC,
+        # 8 = iSCSI; disk (2), free (3) and RCIP (7) ports are back-end/replication
+        # traffic and would double-count.
+        ports = self.client.get("systemreporter/attime/portstatistics/hires")
+        out = _agg((ports or {}).get("members"), lambda m: m.get("type") in (1, 8))
+        if not out:
+            logger.info(f"[{self.array_name}] no System Reporter performance sample — perf left NULL")
+        return out
+
+    def _data_reduction(self):
+        cap = self.client.get("capacity") or {}
+        eff = (((cap.get("allCapacity") or {}).get("allocated") or {})
+               .get("volumes") or {}).get("capacityEfficiency") or {}
+        try:
+            ratio = float(eff.get("dataReduction") or 0)
+        except (TypeError, ValueError):
+            ratio = 0.0
+        return round(ratio, 2) if ratio > 0 else None
 
     def save(self, data: Dict[str, Any], result: CollectorResult) -> bool:
         # Fail-safe: collect() only sets capacity_total when the capacity fetch
@@ -160,12 +187,12 @@ class HPEMetricsCollector(BaseCollector):
                         (
                             "hpe",
                             data.get("purity_version", ""),
-                            data.get("read_iops", 0), data.get("write_iops", 0),
-                            data.get("read_latency_us", 0), data.get("write_latency_us", 0),
-                            data.get("read_bandwidth", 0), data.get("write_bandwidth", 0),
+                            data.get("read_iops"), data.get("write_iops"),
+                            data.get("read_latency_us"), data.get("write_latency_us"),
+                            data.get("read_bandwidth"), data.get("write_bandwidth"),
                             data.get("capacity_total", 0), data.get("capacity_used", 0),
                             data.get("capacity_used_pct", 0),
-                            data.get("data_reduction", 1),
+                            data.get("data_reduction"),
                             data.get("array_status", "unknown"),
                             data.get("controller_status", "unknown"),
                             data.get("uptime_str"),
@@ -186,12 +213,12 @@ class HPEMetricsCollector(BaseCollector):
                         (
                             array_name, "hpe",
                             data.get("purity_version", ""),
-                            data.get("read_iops", 0), data.get("write_iops", 0),
-                            data.get("read_latency_us", 0), data.get("write_latency_us", 0),
-                            data.get("read_bandwidth", 0), data.get("write_bandwidth", 0),
+                            data.get("read_iops"), data.get("write_iops"),
+                            data.get("read_latency_us"), data.get("write_latency_us"),
+                            data.get("read_bandwidth"), data.get("write_bandwidth"),
                             data.get("capacity_total", 0), data.get("capacity_used", 0),
                             data.get("capacity_used_pct", 0),
-                            data.get("data_reduction", 1),
+                            data.get("data_reduction"),
                             data.get("array_status", "unknown"),
                             data.get("controller_status", "unknown"),
                             data.get("uptime_str"),
@@ -209,11 +236,11 @@ class HPEMetricsCollector(BaseCollector):
                     ) VALUES (?, 'hpe', GETDATE(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         array_name,
-                        data.get("read_latency_us", 0), data.get("write_latency_us", 0),
-                        data.get("read_iops", 0), data.get("write_iops", 0),
-                        data.get("read_bandwidth", 0), data.get("write_bandwidth", 0),
+                        data.get("read_latency_us"), data.get("write_latency_us"),
+                        data.get("read_iops"), data.get("write_iops"),
+                        data.get("read_bandwidth"), data.get("write_bandwidth"),
                         data.get("capacity_total", 0), data.get("capacity_used", 0),
-                        data.get("capacity_used_pct", 0), data.get("data_reduction", 1),
+                        data.get("capacity_used_pct", 0), data.get("data_reduction"),
                     ),
                 )
 
