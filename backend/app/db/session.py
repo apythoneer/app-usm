@@ -124,6 +124,12 @@ def get_db_cursor() -> Generator:
     Context manager yielding a cursor with auto commit/rollback.
     Uses connection pooling for efficient reuse.
     Use inside sync functions called via run_in_threadpool.
+
+    Postgres: a failed statement aborts the whole transaction even if the caller
+    catches the error. The commit then raises TransactionAborted when the
+    transaction held writes, instead of psycopg silently rolling them back
+    (PgConnection.commit). Wrap statements whose failure is tolerated in
+    savepoint(cursor).
     """
     conn: Optional[pyodbc.Connection] = None
     try:
@@ -179,6 +185,51 @@ def get_fast_cursor() -> Generator:
                 pass
 
 
+@contextmanager
+def savepoint(cursor, name: str = "orbits_sp") -> Generator:
+    """Run best-effort statements so their failure doesn't poison the transaction.
+
+    On Postgres any failed statement aborts the transaction (every later statement,
+    and the commit, fail). Inside this block a failure rolls back to a SAVEPOINT
+    and re-raises, so the caller can catch it and carry on. SQL Server doesn't
+    abort the transaction on a statement error, so there it's a no-op.
+
+        try:
+            with savepoint(cursor):
+                cursor.execute(...)
+        except Exception as e:
+            logger.warning(...)
+    """
+    native = getattr(cursor, "execute_native", None)  # PgCursor only
+    if native is None:
+        yield
+        return
+    native(f"SAVEPOINT {name}")
+    try:
+        yield
+    except BaseException:
+        native(f"ROLLBACK TO SAVEPOINT {name}")
+        raise
+    native(f"RELEASE SAVEPOINT {name}")
+
+
+# LIKE with user input: escape the wildcards so `search=%` or `_` match literally.
+# `[` is a wildcard on SQL Server. Both engines accept ESCAPE '\'.
+LIKE_ESCAPE = "ESCAPE '\\'"
+
+
+def like_escape(text: str) -> str:
+    """text with LIKE's \\ % _ [ escaped, for `col LIKE ? ESCAPE '\\'` (LIKE_ESCAPE)."""
+    for ch in ("\\", "%", "_", "["):
+        text = text.replace(ch, "\\" + ch)
+    return text
+
+
+def like_contains(text: str) -> str:
+    """'%text%' with text matched literally (see like_escape)."""
+    return f"%{like_escape(text)}%"
+
+
 _EXT_METRIC_COLS = ("nic_util_pct", "total_provisioned", "san_latency_us",
                     "queue_latency_us", "nic_errors_per_sec", "hw_temp_c")
 
@@ -193,10 +244,13 @@ def update_extended_metrics(cursor, schema: str, array_name: str, data: dict) ->
     sets = ", ".join(f"{c}=COALESCE(?, {c})" for c in _EXT_METRIC_COLS)
     vals = [data.get(c) for c in _EXT_METRIC_COLS]
     try:
-        cursor.execute(
-            f"UPDATE {schema}.metrics_current SET {sets} WHERE array_name=?",
-            (*vals, array_name),
-        )
+        # In a savepoint: on Postgres a failure here would otherwise abort the
+        # caller's whole save transaction.
+        with savepoint(cursor, "ext_metrics"):
+            cursor.execute(
+                f"UPDATE {schema}.metrics_current SET {sets} WHERE array_name=?",
+                (*vals, array_name),
+            )
     except Exception as e:
         logger.debug(f"[{array_name}] extended-metrics update skipped: {e}")
 
@@ -1224,6 +1278,89 @@ def _init_postgres() -> None:
         except Exception as e:
             logger.warning("CMS view skipped: %s", str(e).splitlines()[0][:160])
     logger.info("Postgres objects [%s.%s*] initialization complete.", schema, settings.pg_table_prefix)
+    threading.Thread(target=ensure_pg_online_indexes, name="pg-online-indexes", daemon=True).start()
+
+
+# Indexes added after go-live, on tables that are written continuously and are big
+# (metrics_history ~7M rows): a plain CREATE INDEX at startup would block the
+# collectors' writes for the whole build. These are built with CREATE INDEX
+# CONCURRENTLY (no write lock) in a background thread after startup instead.
+# (table, index suffix, columns); the name follows postgres_schema.sql's
+# "<prefix><table>__<name>".
+PG_ONLINE_INDEXES = (
+    # alerts list: event_occurrences = SUM(occurrence_count) per (array, event)
+    ("messages", "IX_messages_array_event", '("array_name", "event")'),
+    # per-array history reads and top-growers' first/last sample per array
+    ("metrics_history", "IX_history_array_time", '("array_name", "collected_at")'),
+)
+
+
+_index_ready: dict = {}  # (table, suffix) -> (ready, checked_at)
+
+
+def pg_online_index_ready(table: str, suffix: str) -> bool:
+    """Whether a PG_ONLINE_INDEXES index exists and is valid, for queries that are only
+    fast with it (they keep their old form until then). Postgres only; a ready index
+    is cached for good, a missing one re-checked every minute."""
+    if not is_postgres():
+        return False
+    import time
+    ready, at = _index_ready.get((table, suffix), (False, 0.0))
+    if ready or time.monotonic() - at < 60:
+        return ready
+    from app.db.pg_compat import physical_name, physical_schema
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute_native(
+                "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relname = %s",
+                (physical_schema(), f"{physical_name(table)}__{suffix}"))
+            row = cursor.fetchone()
+        ready = bool(row and row[0])
+    except Exception:
+        ready = False
+    _index_ready[(table, suffix)] = (ready, time.monotonic())
+    return ready
+
+
+def ensure_pg_online_indexes() -> None:
+    """Create PG_ONLINE_INDEXES that are missing (or rebuild one an interrupted
+    CONCURRENTLY build left INVALID). Own autocommit connection (CONCURRENTLY can't
+    run in a transaction), no statement timeout, and an advisory lock so only one
+    process (API or collector) builds at a time. Best-effort: failures only log."""
+    if not is_postgres():
+        return
+    import time
+    import psycopg
+    from app.db.pg_compat import _get_pool, physical_name, physical_schema
+    schema = physical_schema()
+    lock_key = f"orbits-online-indexes:{schema}:{settings.pg_table_prefix}"
+    try:
+        kwargs = dict(_get_pool().kwargs)
+        kwargs["autocommit"] = True
+        kwargs["application_name"] = f"orbits-{settings.db_schema}-indexes"
+        with psycopg.connect(**kwargs) as conn:
+            if not conn.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (lock_key,)).fetchone()[0]:
+                logger.info("Online indexes: another process is building them; skipped")
+                return
+            conn.execute("SET statement_timeout = 0")
+            for table, suffix, cols in PG_ONLINE_INDEXES:
+                tbl, idx = physical_name(table), f"{physical_name(table)}__{suffix}"
+                row = conn.execute(
+                    "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relname = %s",
+                    (schema, idx)).fetchone()
+                if row and row[0]:
+                    continue
+                if row:  # INVALID leftover of an interrupted build
+                    conn.execute(f'DROP INDEX CONCURRENTLY IF EXISTS "{schema}"."{idx}"')
+                t0 = time.monotonic()
+                logger.info("Online index %s: building (CONCURRENTLY)...", idx)
+                conn.execute(f'CREATE INDEX CONCURRENTLY IF NOT EXISTS "{idx}" ON "{schema}"."{tbl}" {cols}')
+                logger.info("Online index %s: built in %.0fs", idx, time.monotonic() - t0)
+    except Exception as e:
+        logger.warning("Online index build failed (non-fatal; retried next startup): %s",
+                       str(e).splitlines()[0][:200])
 
 
 def _migrate_arrays_txt_to_db() -> None:

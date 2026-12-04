@@ -92,7 +92,7 @@ def _fetch_arrays(vendor: Optional[str] = None) -> List[dict]:
     with get_db_cursor() as cursor:
         if vendor:
             cursor.execute(
-                f"SELECT * FROM {SCHEMA}.metrics_current WHERE vendor=? ORDER BY array_name",
+                f"SELECT * FROM {SCHEMA}.metrics_current WHERE LOWER(vendor)=LOWER(?) ORDER BY array_name",
                 (vendor,),
             )
         else:
@@ -109,7 +109,8 @@ def _fetch_arrays(vendor: Optional[str] = None) -> List[dict]:
 def _fetch_array(array_name: str) -> Optional[dict]:
     with get_db_cursor() as cursor:
         cursor.execute(
-            f"SELECT * FROM {SCHEMA}.metrics_current WHERE array_name=?",
+            # Case-insensitive, as on SQL Server: /arrays/003M finds 003m.
+            f"SELECT * FROM {SCHEMA}.metrics_current WHERE LOWER(array_name)=LOWER(?)",
             (array_name,),
         )
         row = row_to_dict(cursor, cursor.fetchone())

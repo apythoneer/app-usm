@@ -188,6 +188,11 @@ def get_job_status() -> Dict[str, Any]:
     return _job_status
 
 
+# Daily cron jobs still run when they fire late (APScheduler's default grace is 1 s,
+# so a busy event loop or a restart around the hour silently skipped the day's run).
+CRON_MISFIRE_GRACE_S = 600
+
+
 def build_scheduler() -> AsyncIOScheduler:
     """
     Build and return the APScheduler instance.
@@ -263,6 +268,7 @@ def build_scheduler() -> AsyncIOScheduler:
         replace_existing=True,
         max_instances=1,
         coalesce=True,
+        misfire_grace_time=CRON_MISFIRE_GRACE_S,
     )
     logger.info("Scheduled credential_refresh at 00:00 UTC")
 
@@ -275,6 +281,7 @@ def build_scheduler() -> AsyncIOScheduler:
             replace_existing=True,
             max_instances=1,
             coalesce=True,
+            misfire_grace_time=CRON_MISFIRE_GRACE_S,
         )
         logger.info("Scheduled daily_stats at 00:05 UTC")
 
@@ -286,6 +293,7 @@ def build_scheduler() -> AsyncIOScheduler:
             replace_existing=True,
             max_instances=1,
             coalesce=True,
+            misfire_grace_time=CRON_MISFIRE_GRACE_S,
         )
         logger.info("Scheduled history_cleanup at 01:00 UTC")
 
@@ -297,6 +305,7 @@ def build_scheduler() -> AsyncIOScheduler:
             replace_existing=True,
             max_instances=1,
             coalesce=True,
+            misfire_grace_time=CRON_MISFIRE_GRACE_S,
         )
         logger.info("Scheduled alert_cleanup at 02:00 UTC")
 
@@ -308,6 +317,7 @@ def build_scheduler() -> AsyncIOScheduler:
             replace_existing=True,
             max_instances=1,
             coalesce=True,
+            misfire_grace_time=CRON_MISFIRE_GRACE_S,
         )
         logger.info("Scheduled inventory_sync at 03:00 UTC")
 
@@ -353,13 +363,20 @@ async def _run_history_cleanup():
 
 
 def _alert_cleanup_sync() -> int:
-    """Delete resolved alerts older than alert_purge_days (default 30)."""
+    """Delete alerts RESOLVED more than alert_purge_days ago (default 30).
+
+    Purges by resolve time: `closed` (text, set when the alert resolved), else
+    last_seen for rows resolved without one (older NetApp auto-resolves). Purging by
+    `opened` deleted long-running alerts the day they resolved. TRY_CAST because
+    `closed` holds vendor formats; NULLIF because SQL Server casts '' to 1900-01-01.
+    """
     from app.db.session import get_db_cursor
     purge_days = settings.alert_purge_days
     with get_db_cursor() as cursor:
         cursor.execute(
             f"DELETE FROM {settings.db_schema}.messages "
-            f"WHERE resolved = 1 AND TRY_CAST(opened AS DATETIME2) < DATEADD(day, ?, GETDATE())",
+            f"WHERE resolved = 1 "
+            f"AND COALESCE(TRY_CAST(NULLIF(closed, '') AS DATETIME2), last_seen) < DATEADD(day, ?, GETDATE())",
             (-purge_days,),
         )
         return cursor.rowcount
@@ -368,12 +385,17 @@ def _alert_cleanup_sync() -> int:
 async def _run_alert_cleanup():
     """Async wrapper for resolved alert purge."""
     loop = asyncio.get_event_loop()
-    deleted = await loop.run_in_executor(_executor, _alert_cleanup_sync)
+    try:
+        deleted = await loop.run_in_executor(_executor, _alert_cleanup_sync)
+    except Exception as e:
+        logger.error(f"Alert cleanup failed: {e}")
+        _job_status["alert_cleanup"] = {"last_run": datetime.now().isoformat(), "error": str(e)[:500]}
+        return
     _job_status["alert_cleanup"] = {
         "last_run": datetime.now().isoformat(),
         "deleted": deleted,
     }
-    logger.info(f"Alert cleanup: purged {deleted} resolved alerts older than {settings.alert_purge_days} days")
+    logger.info(f"Alert cleanup: purged {deleted} alerts resolved more than {settings.alert_purge_days} days ago")
 
 
 def _credential_refresh_sync() -> int:

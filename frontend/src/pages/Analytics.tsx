@@ -97,7 +97,9 @@ export default function Analytics() {
   const { data: trend, isLoading } = useQuery({
     queryKey: ['fleet-trend', hours],
     queryFn: () => arraysApi.fleetTrend(hours),
-    refetchInterval: 60_000,
+    // Short windows follow the 5-min collection cycle; long ones don't poll.
+    refetchInterval: hours <= 24 ? 300_000 : false,
+    staleTime: 60_000,
   })
 
   const allArrayNames: string[] = trend?.arrays ?? []

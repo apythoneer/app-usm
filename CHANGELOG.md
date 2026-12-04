@@ -259,6 +259,33 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `cvlt_backupjobsummary` INSERT must upsert on `job_id`; flagged for PJ.)
 
 ### Fixed
+- **Postgres gaps and slow queries** (dev and prod on `stormart01p`).
+  - Translator (`app/db/pg_compat.py`): `UPDATE/DELETE TOP (n)` become a `ctid … LIMIT n`
+    subquery, so NetApp alerts auto-resolve again (15.7k were stuck open on dev) and the
+    `volumes_history` retention delete works. `TRY_CAST` to a date/time or number gives NULL
+    for text that doesn't parse, instead of aborting the statement (the nightly alert purge
+    failed on Oracle's `Wed Sep 16 2026 … GMT+0000` dates). `ROUND(x, n)` works on
+    floats, `GETDATE() - 7` means 7 days, `LIKE` is case-insensitive again (`ILIKE`), and
+    `TOP n PERCENT` is refused.
+  - A caught statement error no longer silently rolls back a transaction's writes: Postgres
+    aborts the transaction, so its commit now raises. Best-effort statements run in a savepoint.
+  - The alert purge goes by when an alert was resolved (`closed`, else `last_seen`), not by
+    when it opened; NetApp auto-resolve sets `closed`. A failed purge is recorded in the job status.
+  - Filters compare case-insensitively as on SQL Server (`/volumes?vendor=Pure`,
+    `/alerts?severity=Critical`, `/arrays/003M`), and `%`, `_` in search boxes match
+    literally. `limit` must be ≥ 1 (a negative limit was a 500).
+  - Alerts list: sorting by event occurrences or paging deep took ~30 s and timed out; now
+    under a second (one grouped subquery instead of a per-row SUM).
+  - Analytics: `volume-history-coverage` no longer scans 120M rows (30 s timeout → 0.4 s; the
+    row count is the planner's estimate, cached 1 h); `top-growers` probes one index entry per
+    array; `history/{array}` returns the newest samples, not the oldest; `fleet-history`
+    buckets long windows to cover all of `hours`; `fleet-trend` and `capacity-history` use
+    coarser buckets for long windows (7d trend 4.1 → 2.0 MB, 30d 7.1 → 3.4 MB; 1y capacity
+    1.4 → 0.24 MB).
+  - New indexes `messages (array_name, event)` and `metrics_history (array_name, collected_at)`,
+    built with `CREATE INDEX CONCURRENTLY` in a background thread after startup.
+  - The heavy analytics queries no longer auto-refresh every minute in the UI. Daily jobs get a
+    10-minute misfire grace; `PG_POOL_MAX` defaults to 20 (the collector runs 16 threads).
 - **Volume saves retry on database deadlocks.** Collectors save many arrays' volumes in
   parallel, and SQL Server picks deadlock victims ("rerun the transaction"). On 2026-12-01 the
   AKS collector lost 11 of its 12 3PAR volume saves this way. A volume save that deadlocks is

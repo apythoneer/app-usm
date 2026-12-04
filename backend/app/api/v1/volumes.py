@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from app.db.session import get_db_cursor, rows_to_dicts
+from app.db.session import LIKE_ESCAPE, get_db_cursor, like_contains, rows_to_dicts
 from app.schemas.volume import VolumeSchema
 from app.core.config import get_settings
 
@@ -36,16 +36,18 @@ def _fetch_volumes(
     sort_by: Optional[str] = None,
     sort_dir: str = "asc",
 ) -> dict:
+    # Case-insensitive like SQL Server's collation (Postgres compares text exactly);
+    # search wildcards are escaped, so search=% no longer matches everything.
     where = []
     params = []
     if array_name:
-        where.append("array_name = ?")
+        where.append("LOWER(array_name) = LOWER(?)")
         params.append(array_name)
     if search:
-        where.append("(volume_name LIKE ? OR array_name LIKE ?)")
-        params.extend([f"%{search}%", f"%{search}%"])
+        where.append(f"(volume_name LIKE ? {LIKE_ESCAPE} OR array_name LIKE ? {LIKE_ESCAPE})")
+        params.extend([like_contains(search)] * 2)
     if vendor:
-        where.append("vendor = ?")
+        where.append("LOWER(vendor) = LOWER(?)")
         params.append(vendor)
 
     where_clause = (" WHERE " + " AND ".join(where)) if where else ""
@@ -76,7 +78,7 @@ async def list_volumes(
     array_name: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
     vendor: Optional[str] = Query(default=None),
-    limit: int = Query(default=50, le=5000),
+    limit: int = Query(default=50, ge=1, le=5000),
     offset: int = Query(default=0, ge=0),
     sort_by: Optional[str] = Query(default=None),
     sort_dir: str = Query(default="asc"),

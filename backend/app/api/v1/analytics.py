@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
-from app.db.session import get_db_cursor, rows_to_dicts
+from app.db.session import get_db_cursor, is_postgres, pg_online_index_ready, rows_to_dicts, savepoint
 from app.core.config import get_settings
 from app.services.capacity_projection import compute_daily_trend, forecast_capacity
 
@@ -21,9 +21,12 @@ SCHEMA = settings.db_schema
 
 
 def _fetch_history(array_name: str, hours: int, limit: int) -> List[dict]:
+    # The MOST RECENT `limit` samples (TOP ... DESC), returned oldest-first for
+    # charting. `TOP N ... ORDER BY ASC` returned the OLDEST N, so a long window
+    # stopped days before "now".
     with get_db_cursor() as cursor:
         cursor.execute(
-            f"""SELECT TOP {limit}
+            f"""SELECT TOP {int(limit)}
                 array_name, collected_at,
                 read_iops, write_iops,
                 read_latency_us, write_latency_us,
@@ -32,10 +35,12 @@ def _fetch_history(array_name: str, hours: int, limit: int) -> List[dict]:
             FROM {SCHEMA}.metrics_history
             WHERE array_name=?
               AND collected_at >= DATEADD(HOUR, -?, GETDATE())
-            ORDER BY collected_at ASC""",
+            ORDER BY collected_at DESC""",
             (array_name, hours),
         )
-        return rows_to_dicts(cursor, cursor.fetchall())
+        rows = rows_to_dicts(cursor, cursor.fetchall())
+    rows.reverse()
+    return rows
 
 
 def _fetch_daily_stats(days: int) -> List[dict]:
@@ -95,14 +100,52 @@ async def get_fleet_history(
     hours: int = Query(default=24, ge=1, le=720),
     limit: int = Query(default=5000, ge=1, le=20000),
 ):
-    """Time-series metrics for ALL arrays in a single query."""
-    rows = await run_in_threadpool(_fetch_fleet_history, hours, limit)
+    """Time-series metrics for ALL arrays in a single query. When raw samples for
+    the whole window wouldn't fit in `limit` rows, they are averaged into time
+    buckets (`bucket_min`) so the window still covers all `hours`."""
+    rows, bucket = await run_in_threadpool(_fetch_fleet_history, hours, limit)
     arrays = list({r["array_name"] for r in rows})
-    return {"hours": hours, "arrays": arrays, "data_points": len(rows), "data": rows}
+    return {"hours": hours, "bucket_min": bucket, "arrays": arrays, "data_points": len(rows), "data": rows}
 
 
-def _fetch_fleet_history(hours: int, limit: int) -> List[dict]:
+_FLEET_HISTORY_COLS = (
+    "read_iops", "write_iops",
+    "read_latency_us", "write_latency_us",
+    "read_bandwidth", "write_bandwidth",
+    "controller_load", "queue_depth", "nic_util_pct", "san_latency_us", "queue_latency_us",
+    "capacity_used_pct",
+)
+_SAMPLE_MINUTES = 5  # collector metrics interval
+_BUCKET_CHOICES = (10, 15, 30, 60, 120, 180, 360, 720, 1440)
+
+
+def _fleet_history_bucket(hours: int, n_arrays: int, limit: int) -> int:
+    """Minutes per bucket so arrays x buckets fits in `limit` (0 = raw samples fit)."""
+    need = hours * 60 * max(1, n_arrays) / max(1, limit)
+    if need <= _SAMPLE_MINUTES:
+        return 0
+    return next((b for b in _BUCKET_CHOICES if b >= need), _BUCKET_CHOICES[-1])
+
+
+def _fetch_fleet_history(hours: int, limit: int) -> tuple:
     with get_db_cursor() as cursor:
+        cursor.execute(f"SELECT COUNT(*) FROM {SCHEMA}.metrics_current WITH (NOLOCK)")
+        bucket = _fleet_history_bucket(hours, cursor.fetchone()[0] or 1, limit)
+        if bucket:
+            # The raw-row cap used to keep only the newest `limit` rows, i.e. a few
+            # hours of a 24h window. Bucketed like fleet-trend (bucket inlined as an
+            # int literal: SQL Server matches SELECT and GROUP BY expressions as text).
+            bucket_expr = f"DATEADD(MINUTE, (DATEDIFF(MINUTE, 0, collected_at) / {bucket}) * {bucket}, 0)"
+            avg_cols = ", ".join(f"AVG(CAST({c} AS FLOAT)) AS {c}" for c in _FLEET_HISTORY_COLS)
+            cursor.execute(
+                f"""SELECT array_name, {bucket_expr} AS collected_at, {avg_cols}
+                    FROM {SCHEMA}.metrics_history WITH (NOLOCK)
+                    WHERE collected_at >= DATEADD(HOUR, -?, GETDATE())
+                    GROUP BY array_name, {bucket_expr}
+                    ORDER BY collected_at ASC""",
+                (hours,),
+            )
+            return _round_floats(rows_to_dicts(cursor, cursor.fetchall())), bucket
         # Take the TOP N by collected_at DESC (the MOST RECENT rows), then re-sort
         # ASC for charting. The old `TOP N ... ORDER BY ASC` returned the OLDEST N
         # and silently dropped "now": ~90 arrays over 24h is ~26k rows > the 5000
@@ -129,7 +172,7 @@ def _fetch_fleet_history(hours: int, limit: int) -> List[dict]:
                 ORDER BY collected_at ASC""",
             (hours,),
         )
-        return rows_to_dicts(cursor, cursor.fetchall())
+        return rows_to_dicts(cursor, cursor.fetchall()), 0
 
 
 # ---------------------------------------------------------------------------
@@ -152,9 +195,24 @@ def _bucket_minutes_for(hours: int) -> int:
         return 15
     if hours <= 48:
         return 30
-    if hours <= 168:
+    if hours <= 72:
         return 60
-    return 180
+    # Long windows: ~85-120 points per array. 7d at 1 h was ~4 MB and 30d at 3 h
+    # ~7 MB of JSON for ~100 arrays.
+    if hours <= 168:
+        return 120
+    if hours <= 336:
+        return 180
+    return 360
+
+
+def _round_floats(rows: List[dict], digits: int = 2) -> List[dict]:
+    """Trim AVG() noise (1234.5678912345) off chart payloads; ~25% smaller JSON."""
+    for r in rows:
+        for k, v in r.items():
+            if isinstance(v, float):
+                r[k] = round(v, digits)
+    return rows
 
 
 _TREND_METRIC_COLS = (
@@ -224,7 +282,7 @@ def _fetch_fleet_trend(hours: int, bucket: int) -> List[dict]:
                 ORDER BY bucket ASC""",
             (hours,),
         )
-        return rows_to_dicts(cursor, cursor.fetchall())
+        return _round_floats(rows_to_dicts(cursor, cursor.fetchall()))
 
 
 # Small in-memory TTL cache: the Capacity page auto-fetches this and react-query
@@ -284,16 +342,48 @@ def _fetch_capacity_history(days: int) -> dict:
                 ORDER BY day, array_name""",
             (days,),
         )
-        points = []
-        for arr, day, used, total, pct in cursor.fetchall():
-            points.append({
-                "d": day,
-                "a": arr,
-                "used_tb": round((used or 0) / _TIB, 2),
-                "total_tb": round((total or 0) / _TIB, 2),
-                "used_pct": round(pct or 0, 2),
-            })
-    return {"days": days, "arrays": arrays, "points": points}
+        daily = cursor.fetchall()
+    bucket_days = _capacity_bucket_days(days)
+    points = []
+    for arr, day, used, total, pct in _bucket_daily(daily, bucket_days):
+        points.append({
+            "d": day,
+            "a": arr,
+            "used_tb": round((used or 0) / _TIB, 2),
+            "total_tb": round((total or 0) / _TIB, 2),
+            "used_pct": round(float(pct or 0), 2),
+        })
+    return {"days": days, "bucket_days": bucket_days, "arrays": arrays, "points": points}
+
+
+def _capacity_bucket_days(days: int) -> int:
+    """Points per array: daily up to 90 days; longer windows in multi-day buckets
+    (a year of daily points for ~100 arrays was ~3 MB)."""
+    if days <= 90:
+        return 1
+    return 3 if days <= 180 else 7
+
+
+def _bucket_daily(daily: list, n: int) -> list:
+    """Average (array, day, used, total, pct) rows into n-day buckets ending on the
+    newest day, each labelled with its last day; ordered by day, array like the
+    daily rows. Buckets end on the newest day so the last point per array (the
+    page's "current" KPIs) covers the most recent days."""
+    if n <= 1 or not daily:
+        return daily
+    from datetime import date
+    newest = max(date.fromisoformat(r[1]) for r in daily)
+    acc: dict = {}
+    for arr, day, used, total, pct in daily:
+        k = (newest - date.fromisoformat(day)).days // n
+        label = (newest - timedelta(days=k * n)).isoformat()
+        s = acc.setdefault((label, arr), [0.0, 0.0, 0.0, 0])
+        s[0] += float(used or 0)
+        s[1] += float(total or 0)
+        s[2] += float(pct or 0)
+        s[3] += 1
+    return [(arr, label, s[0] / s[3], s[1] / s[3], s[2] / s[3])
+            for (label, arr), s in sorted(acc.items())]
 
 
 # ── Capacity breakdown (by vendor / cloud / vendor×cloud) ─────────────────────
@@ -533,35 +623,8 @@ def _fetch_top_growers(days: int, limit: int) -> List[dict]:
     For each array we compare the earliest sample within the window
     (from metrics_history) to its current value (metrics_current),
     yielding growth (positive) or decline (negative) in TB and %.
-
-    Single batched query using ROW_NUMBER so we don't fan out per array.
     """
-    with get_db_cursor() as cursor:
-        # Earliest sample per array within the window.
-        cursor.execute(
-            f"""
-            WITH ranked AS (
-                SELECT
-                    array_name,
-                    capacity_used,
-                    capacity_total,
-                    collected_at,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY array_name
-                        ORDER BY collected_at ASC
-                    ) AS rn
-                FROM {SCHEMA}.metrics_history WITH (NOLOCK)
-                WHERE collected_at >= DATEADD(DAY, -?, GETDATE())
-            )
-            SELECT array_name, capacity_used, capacity_total, collected_at
-            FROM ranked
-            WHERE rn = 1
-            """,
-            (days,),
-        )
-        start_rows = rows_to_dicts(cursor, cursor.fetchall())
-
-    start_by_array = {r["array_name"]: r for r in start_rows}
+    start_by_array = {r["array_name"]: r for r in _top_growers_start_rows(days)}
 
     with get_db_cursor() as cursor:
         cursor.execute(
@@ -621,45 +684,125 @@ async def get_top_growers(
     return {"days": days, "count": len(rows), "data": rows}
 
 
+def _top_growers_start_rows(days: int) -> List[dict]:
+    """Earliest metrics_history sample per array within the window.
+
+    With the (array_name, collected_at) index (session.PG_ONLINE_INDEXES): one
+    index probe per current array (TOP 1 ... ORDER BY collected_at), milliseconds.
+    Without it, the per-array probe has to sort each array's whole history (~30 s),
+    so until the index is built (and on SQL Server) the ROW_NUMBER over the window
+    stays: ~7 s for 90 days, which numbered every sample in the window."""
+    with get_db_cursor() as cursor:
+        if pg_online_index_ready("metrics_history", "IX_history_array_time"):
+            cursor.execute(
+                f"""
+                SELECT mc.array_name, h.capacity_used, h.capacity_total, h.collected_at
+                FROM {SCHEMA}.metrics_current mc WITH (NOLOCK)
+                CROSS APPLY (
+                    SELECT TOP 1 mh.capacity_used, mh.capacity_total, mh.collected_at
+                    FROM {SCHEMA}.metrics_history mh WITH (NOLOCK)
+                    WHERE mh.array_name = mc.array_name
+                      AND mh.collected_at >= DATEADD(DAY, -?, GETDATE())
+                    ORDER BY mh.collected_at ASC
+                ) h
+                """,
+                (days,),
+            )
+        else:
+            cursor.execute(
+                f"""
+                WITH ranked AS (
+                    SELECT
+                        array_name,
+                        capacity_used,
+                        capacity_total,
+                        collected_at,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY array_name
+                            ORDER BY collected_at ASC
+                        ) AS rn
+                    FROM {SCHEMA}.metrics_history WITH (NOLOCK)
+                    WHERE collected_at >= DATEADD(DAY, -?, GETDATE())
+                )
+                SELECT array_name, capacity_used, capacity_total, collected_at
+                FROM ranked
+                WHERE rn = 1
+                """,
+                (days,),
+            )
+        return rows_to_dicts(cursor, cursor.fetchall())
+
+
 
 # ── Per-volume growth (backed by volumes_history) ─────────────────────────────
 
 def _fetch_volume_history_coverage() -> dict:
     """
     How much per-volume time-series we actually have: earliest/latest snapshot,
-    distinct snapshot timestamps, and row count. Lets the UI tell the user the
-    real data window before drawing growth charts.
+    days covered, and row count. Lets the UI tell the user the real data window
+    before drawing growth charts.
+
+    Cheap by design: volumes_history has ~120M rows, and the exact COUNT(*) /
+    COUNT(DISTINCT day) scanned all of it (30 s timeout -> 500). MIN/MAX come from
+    the collected_at index; rows_total is the planner's estimate (Postgres
+    pg_class.reltuples, SQL Server sys.partitions); distinct_days is the span from
+    the first to the last day (snapshots run every day).
     """
     with get_db_cursor() as cursor:
         cursor.execute(
-            f"""
-            SELECT
-                MIN(collected_at) AS first_seen,
-                MAX(collected_at) AS last_seen,
-                COUNT(*)          AS rows_total,
-                COUNT(DISTINCT CAST(collected_at AS DATE)) AS distinct_days
-            FROM {SCHEMA}.volumes_history WITH (NOLOCK)
-            """,
+            f"""SELECT MIN(collected_at) AS first_seen, MAX(collected_at) AS last_seen
+                FROM {SCHEMA}.volumes_history WITH (NOLOCK)"""
         )
-        row = cursor.fetchone()
-        cov = dict(zip([c[0] for c in cursor.description], row)) if row else {}
+        first, last = cursor.fetchone() or (None, None)
+        rows_total = 0
+        try:
+            with savepoint(cursor, "vh_rows"):
+                if is_postgres():
+                    from app.db.pg_compat import physical_name, physical_schema
+                    cursor.execute_native(
+                        "SELECT c.reltuples::bigint FROM pg_class c "
+                        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                        "WHERE n.nspname = %s AND c.relname = %s",
+                        (physical_schema(), physical_name("volumes_history")))
+                else:
+                    cursor.execute(
+                        "SELECT SUM(rows) FROM sys.partitions "
+                        "WHERE object_id = OBJECT_ID(?) AND index_id IN (0, 1)",
+                        (f"{SCHEMA}.volumes_history",))
+                row = cursor.fetchone()
+                rows_total = max(0, int(row[0] or 0)) if row else 0
+        except Exception:
+            pass  # the window is what the UI needs; the count is informational
+    if rows_total <= 0 and first:
+        rows_total = 1  # never-analyzed table: the UI only tests rows_total > 0
 
     return {
-        "first_seen": str(cov.get("first_seen")) if cov.get("first_seen") else None,
-        "last_seen": str(cov.get("last_seen")) if cov.get("last_seen") else None,
-        "rows_total": int(cov.get("rows_total") or 0),
-        "distinct_days": int(cov.get("distinct_days") or 0),
+        "first_seen": str(first) if first else None,
+        "last_seen": str(last) if last else None,
+        "rows_total": rows_total,
+        "rows_total_estimated": True,
+        "distinct_days": (last.date() - first.date()).days + 1 if first and last else 0,
     }
+
+
+_coverage_cache: dict = {}
+_COVERAGE_TTL = 3600  # the window moves by one day per day
 
 
 @router.get("/volume-history-coverage")
 async def get_volume_history_coverage():
     """
     Report the available per-volume history window (first/last snapshot,
-    distinct days, total rows). Useful before rendering volume-growth views,
-    since volumes_history only starts accumulating once collectors snapshot.
+    days covered, approximate total rows). Useful before rendering volume-growth
+    views, since volumes_history only starts accumulating once collectors
+    snapshot. Cached for an hour.
     """
-    return await run_in_threadpool(_fetch_volume_history_coverage)
+    hit = _coverage_cache.get("v")
+    if hit and (_time.monotonic() - hit[0]) < _COVERAGE_TTL:
+        return hit[1]
+    result = await run_in_threadpool(_fetch_volume_history_coverage)
+    _coverage_cache["v"] = (_time.monotonic(), result)
+    return result
 
 
 def _fetch_volume_growth(array_name: str, volume_name: str, days: int) -> dict:
