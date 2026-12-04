@@ -19,26 +19,142 @@ NetApp is intentionally NOT a caller: its EMS events are point-in-time log
 entries (no open/closed lifecycle), so it uses age-based resolution instead.
 """
 
+import hashlib
 import logging
+import re
 from datetime import datetime, timezone
 from typing import List, Optional
 
 logger = logging.getLogger("usm.alerts.lifecycle")
 
 
+def parse_alert_time(value) -> Optional[datetime]:
+    """Parse the timestamps vendors put in `opened`: ISO 8601 (with or without Z /
+    offset; naive = UTC), epoch seconds or milliseconds (Pure REST 2), and the
+    JavaScript Date.toString() form the Oracle ZFSSA API returns
+    ("Wed Dec 02 2026 21:30:26 GMT+0000 (UTC)"). None if unparseable."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        secs = value / 1000.0 if value > 1e11 else float(value)
+        return datetime.fromtimestamp(secs, tz=timezone.utc)
+    else:
+        text = str(value).strip()
+        dt = None
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            m = _JS_DATE.match(text)
+            if m:
+                try:
+                    dt = datetime.strptime(f"{m.group(1)} {m.group(2) or '+0000'}",
+                                           "%a %b %d %Y %H:%M:%S %z")
+                except ValueError:
+                    dt = None
+        if dt is None:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+# "Wed Dec 02 2026 21:30:26 GMT+0000 (UTC)" — the trailing zone name is optional.
+_JS_DATE = re.compile(r"^([A-Z][a-z]{2} [A-Z][a-z]{2} \d{1,2} \d{4} \d{2}:\d{2}:\d{2})"
+                      r"(?: GMT([+-]\d{4}))?")
+
+
+def to_iso_utc(value) -> str:
+    """Normalise a vendor timestamp to ISO 8601 UTC ("2026-12-02T21:30:26Z").
+    Unparseable values are returned unchanged (as text) rather than dropped."""
+    dt = parse_alert_time(value)
+    if dt is None:
+        return "" if value is None else str(value)
+    return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
 def opened_recently(opened: Optional[str], max_age_hours: int) -> bool:
     """True if `opened` is within max_age_hours of now. Unknown/unparseable
     timestamps default to True (notify rather than silently drop)."""
-    if not opened:
+    dt = parse_alert_time(opened)
+    if dt is None:
         return True
-    try:
-        dt = datetime.fromisoformat(str(opened).replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        age_hours = (datetime.now(timezone.utc) - dt).total_seconds() / 3600.0
-        return age_hours <= max_age_hours
-    except Exception:
-        return True
+    age_hours = (datetime.now(timezone.utc) - dt).total_seconds() / 3600.0
+    return age_hours <= max_age_hours
+
+
+# ---------------------------------------------------------------------------
+# One severity scale for every vendor
+# ---------------------------------------------------------------------------
+# Each vendor's native levels -> USM's critical / warning / info. Before 2026-12 every
+# collector had its own map and they disagreed (NetApp "warning" -> info, HPE minor ->
+# warning but Oracle/StorageGRID minor -> info, Dell's numeric map assumed the wrong
+# enum so a Unity WARNING became critical). The rule now:
+#   critical  the array says it is critical/fatal/emergency (X.733 critical; syslog
+#             emergency/alert/critical; Hitachi Acute/Serious)
+#   warning   any other fault: major, minor, error, warning, degraded, moderate
+#   info      notices and informational events
+# Configurable overrides (apply_severity_overrides) still run after this.
+CANONICAL_SEVERITY = {
+    "emergency": "critical", "alert": "critical", "critical": "critical",
+    "fatal": "critical", "acute": "critical", "serious": "critical",
+    "major": "warning", "minor": "warning", "error": "warning", "warning": "warning",
+    "degraded": "warning", "moderate": "warning",
+    "notice": "info", "info": "info", "informational": "info", "information": "info",
+    "service": "info", "debug": "info", "ok": "info", "hidden": "info", "unknown": "info",
+}
+
+
+def normalize_severity(raw, default: str = "info") -> str:
+    """Vendor severity name (any case) -> critical / warning / info."""
+    return CANONICAL_SEVERITY.get(str(raw or "").strip().lower(), default)
+
+
+# ---------------------------------------------------------------------------
+# Stable alert ids
+# ---------------------------------------------------------------------------
+def stable_message_id(*parts) -> int:
+    """Deterministic INT message_id (1..2^31-2) from an alert's identity.
+
+    Python's hash() is salted per process (PYTHONHASHSEED), so ids built with it
+    changed on every pod restart: every open alert was inserted again under a new
+    id, the old row resolved, and Teams re-notified. md5 is stable across processes
+    and hosts; the modulo keeps it inside the INT column. Same construction as the
+    Hitachi and StorageGRID collectors already use."""
+    key = ":".join(str(p) for p in parts)
+    return int(hashlib.md5(key.encode("utf-8")).hexdigest()[:8], 16) % 2147483647
+
+
+def adopt_open_alert(cursor, schema: str, array_name: str, vendor: str, message_id: int,
+                     event: str, opened_values, current_ids=()) -> bool:
+    """Move an existing OPEN row for the same alert onto `message_id`.
+
+    For the first run after an alert's id scheme changes: the row stored under the
+    old id is matched on array + vendor + event + opened (any of `opened_values`, so
+    a re-formatted timestamp still matches) and re-keyed, keeping its notification
+    and Datadog state, instead of a duplicate insert + re-notification. Rows already
+    keyed to one of this cycle's ids (`current_ids`) are never taken, so two alerts
+    with the same text and time can't steal each other's row. Returns True when a
+    row was adopted (the caller then treats the alert as existing)."""
+    opened = [o for o in dict.fromkeys(opened_values or []) if o not in (None, "")]
+    if not opened or not event:
+        return False
+    taken = sorted({int(i) for i in current_ids if i is not None} | {int(message_id)})
+    cursor.execute(
+        f"SELECT TOP 1 id FROM {schema}.messages WITH (NOLOCK) "
+        f"WHERE array_name=? AND vendor=? AND resolved=0 AND event=? "
+        f"AND opened IN ({','.join('?' * len(opened))}) "
+        f"AND message_id NOT IN ({','.join('?' * len(taken))}) "
+        f"ORDER BY id DESC",
+        (array_name, vendor, event[:500], *opened, *taken),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return False
+    cursor.execute(f"UPDATE {schema}.messages SET message_id=? WHERE id=?", (message_id, row[0]))
+    logger.info(f"[{array_name}] {vendor} alert re-keyed to stable id {message_id} (row {row[0]})")
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -135,12 +251,19 @@ def apply_severity_overrides(messages: list, schema: Optional[str] = None) -> in
 
 
 def resolve_absent_alerts(cursor, schema: str, array_name: str, vendor: str,
-                          current_ids: List) -> int:
+                          current_ids: List, scope_where: str = "",
+                          scope_params: tuple = ()) -> int:
     """Mark <vendor> alerts for <array_name> resolved when they are no longer in
     the array's current open set (current_ids). Returns the number resolved.
 
-    CALLER CONTRACT: only call this when the alert fetch SUCCEEDED. Calling it
-    after a failed/empty fetch would resolve every open alert for the array.
+    scope_where / scope_params narrow it to the rows one alert SOURCE produced
+    (e.g. " AND component_type=?", ("alarm",)) for collectors that read several
+    sources: when one source fails, only the sources that answered may resolve
+    their own rows. Resolving everything absent after a partial fetch closed the
+    failed source's alerts, which reopened (and re-paged) next cycle.
+
+    CALLER CONTRACT: only call this when the alert fetch SUCCEEDED (for that
+    scope). Calling it after a failed/empty fetch would resolve every open alert.
     """
     now = datetime.now().isoformat()
     closed_expr = "CASE WHEN closed IS NULL OR closed='' THEN ? ELSE closed END"
@@ -150,17 +273,17 @@ def resolve_absent_alerts(cursor, schema: str, array_name: str, vendor: str,
         cursor.execute(
             f"""UPDATE {schema}.messages
                 SET resolved=1, closed={closed_expr}
-                WHERE array_name=? AND vendor=? AND resolved=0
+                WHERE array_name=? AND vendor=? AND resolved=0{scope_where}
                   AND message_id NOT IN ({placeholders})""",
-            (now, array_name, vendor, *ids),
+            (now, array_name, vendor, *scope_params, *ids),
         )
     else:
         # Array reports zero open alerts -> resolve all our open rows for it.
         cursor.execute(
             f"""UPDATE {schema}.messages
                 SET resolved=1, closed={closed_expr}
-                WHERE array_name=? AND vendor=? AND resolved=0""",
-            (now, array_name, vendor),
+                WHERE array_name=? AND vendor=? AND resolved=0{scope_where}""",
+            (now, array_name, vendor, *scope_params),
         )
     n = cursor.rowcount or 0
     if n > 0:

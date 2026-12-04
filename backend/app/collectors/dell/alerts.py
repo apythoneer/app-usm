@@ -14,6 +14,7 @@ from app.db.session import get_db_cursor
 from app.services.notification import send_teams_alert
 from app.collectors.alert_utils import (
     opened_recently, resolve_absent_alerts, dispatch_datadog_new, push_datadog_resolutions,
+    adopt_open_alert, normalize_severity, stable_message_id,
 )
 from app.core.config import get_settings
 from app.schemas.array import ArrayConfig
@@ -24,16 +25,47 @@ SCHEMA = settings.db_schema
 
 ALERT_SEVERITIES = {"critical", "warning"}
 
-# Unity severity values: 0=Emergency, 2=Alert, 4=Critical, 6=Error, 8=Warning, 10=Notice, 12=Info
-_SEVERITY_MAP = {
-    0: "critical",
-    2: "critical",
-    4: "critical",
-    6: "warning",
-    8: "warning",
-    10: "info",
-    12: "info",
-}
+# Unity SeverityEnum (Unisphere REST reference): 0 EMERGENCY, 1 ALERT, 2 CRITICAL,
+# 3 ERROR, 4 WARNING, 5 NOTICE, 6 INFO, 7 DEBUG, 8 OK. The old map assumed even
+# syslog-style codes (4 = critical, 6 = error...), so the "software is more than 180
+# days old" WARNING (4) was stored and paged as critical.
+UNITY_SEVERITY = {0: "emergency", 1: "alert", 2: "critical", 3: "error", 4: "warning",
+                  5: "notice", 6: "info", 7: "debug", 8: "ok"}
+
+# AlertStateEnum: 0 Active_Manual, 1 Active_Auto, 2 Inactive (cleared). Unity keeps
+# cleared alerts; without the state filter they were read as open.
+ALERT_FIELDS = "id,severity,message,timestamp,component,isAcknowledged,state"
+ALERT_QUERY = {"per_page": 2000, "filter": "state ne 2", "orderby": "timestamp desc"}
+
+
+def unity_severity(value) -> str:
+    try:
+        return normalize_severity(UNITY_SEVERITY.get(int(value)))
+    except (TypeError, ValueError):
+        return normalize_severity(value)
+
+
+def alert_to_message(content: dict, array_name: str) -> dict:
+    """One Unity alert instance -> a messages row. message_id is a stable md5 of the
+    Unity alert id (hash() changed on every pod restart, re-inserting and
+    re-notifying every open alert)."""
+    alert_id = content.get("id", "")
+    component = content.get("component", {})
+    comp_name = component.get("id", "") if isinstance(component, dict) else ""
+    return {
+        "array_name": array_name,
+        "vendor": "dell",
+        "message_id": stable_message_id("dell", alert_id) if alert_id else 0,
+        "event": (content.get("message", "") or "")[:500],
+        "severity": unity_severity(content.get("severity", 6)),
+        "component_type": "unity",
+        "component_name": (comp_name or "")[:255],
+        "opened": content.get("timestamp", ""),
+        "closed": "",
+        "expected": "",
+        "actual": "",
+        "collected_at": datetime.now().isoformat(),
+    }
 
 
 @CollectorRegistry.register("dell", "alerts")
@@ -57,39 +89,17 @@ class DellAlertsCollector(BaseCollector):
     def collect(self) -> Dict[str, Any]:
         messages = []
 
-        alerts_resp = self.client.get(
-            "alert",
-            fields="severity,message,timestamp,component,isAcknowledged",
-            params={"per_page": 100},
-        )
+        alerts_resp = self.client.get("alert", fields=ALERT_FIELDS, params=ALERT_QUERY)
+        if alerts_resp is None:
+            # Older Unisphere without filter/orderby support: take the list as-is and
+            # drop cleared alerts by `state` below.
+            alerts_resp = self.client.get("alert", fields=ALERT_FIELDS, params={"per_page": 2000})
         if alerts_resp and alerts_resp.get("entries"):
             for entry in alerts_resp["entries"]:
                 content = entry.get("content", {})
-                severity_num = content.get("severity", 12)
-                severity = _SEVERITY_MAP.get(severity_num, "info")
-
-                alert_id = content.get("id", "")
-                msg_id = hash(str(alert_id)) % 2147483647 if alert_id else 0
-
-                component = content.get("component", {})
-                comp_name = ""
-                if isinstance(component, dict):
-                    comp_name = component.get("id", "")
-
-                messages.append({
-                    "array_name": self.array_name,
-                    "vendor": "dell",
-                    "message_id": msg_id,
-                    "event": (content.get("message", "") or "")[:500],
-                    "severity": severity,
-                    "component_type": "unity",
-                    "component_name": comp_name[:255],
-                    "opened": content.get("timestamp", ""),
-                    "closed": "",
-                    "expected": "",
-                    "actual": "",
-                    "collected_at": datetime.now().isoformat(),
-                })
+                if content.get("state") == 2:   # cleared (if the filter was ignored)
+                    continue
+                messages.append(alert_to_message(content, self.array_name))
 
         logger.info(f"[{self.array_name}] {len(messages)} alerts collected")
         return {"messages": messages, "fetch_ok": alerts_resp is not None}
@@ -107,6 +117,17 @@ class DellAlertsCollector(BaseCollector):
                         (msg["array_name"], msg["message_id"]),
                     )
                     existing = cursor.fetchone()
+                    # First run with stable ids: re-key the open row stored under
+                    # the old per-process id instead of inserting a duplicate.
+                    if not existing and adopt_open_alert(
+                            cursor, SCHEMA, msg["array_name"], "dell", msg["message_id"],
+                            msg["event"], (msg["opened"],), [m["message_id"] for m in messages]):
+                        cursor.execute(
+                            f"SELECT id, alerted, teams_notified "
+                            f"FROM {SCHEMA}.messages WHERE array_name=? AND message_id=?",
+                            (msg["array_name"], msg["message_id"]),
+                        )
+                        existing = cursor.fetchone()
 
                     if existing:
                         cursor.execute(

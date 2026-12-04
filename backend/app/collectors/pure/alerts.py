@@ -17,6 +17,7 @@ from app.db.session import get_db_cursor
 from app.services.notification import send_teams_alert
 from app.collectors.alert_utils import (
     opened_recently, resolve_absent_alerts, dispatch_datadog_new, push_datadog_resolutions,
+    normalize_severity, to_iso_utc,
 )
 from app.core.config import get_settings
 from app.schemas.array import ArrayConfig
@@ -29,6 +30,30 @@ ALERT_SEVERITIES = {"critical", "warning"}
 SNOW_SEVERITIES = set(os.environ.get("SNOW_SEVERITIES", "critical").split(","))
 ZABBIX_BIN = os.environ.get("ZABBIX_BIN", "/usr/local/zabbix/bin")
 ZABBIX_CONF = os.environ.get("ZABBIX_CONF", "/usr/local/zabbix/conf/zabbix_agentd.conf")
+
+
+def v2_alert_to_message(a: dict, array_name: str):
+    """One REST 2.x alert -> a messages row (None for non-open or unnamed alerts)."""
+    if (a.get("state") or "open") != "open":
+        return None
+    try:
+        mid = int(a.get("name"))
+    except (TypeError, ValueError):
+        return None
+    return {
+        "array_name": array_name,
+        "vendor": "pure",
+        "message_id": mid,
+        "event": (a.get("issue") or a.get("summary") or "")[:500],
+        "severity": normalize_severity(a.get("severity")),
+        "component_type": a.get("component_type", "") or "",
+        "component_name": (a.get("component_name", "") or "")[:255],
+        "opened": to_iso_utc(a.get("created")),
+        "closed": "",
+        "expected": (a.get("expected") or "")[:500],
+        "actual": (a.get("actual") or "")[:500],
+        "collected_at": datetime.now().isoformat(),
+    }
 
 
 @CollectorRegistry.register("pure", "alerts")
@@ -44,35 +69,16 @@ class PureAlertsCollector(BaseCollector):
         return self.client.authenticate()
 
     def collect(self) -> Dict[str, Any]:
-        messages = []
-        # Fetch UNFILTERED, not ?open=true. On the FA REST v1.19 API the
-        # `open=true` filter returns 0 rows even when the array has open alerts,
-        # so USM was collecting NO Pure alerts at all. The bare `message` endpoint
-        # returns the current open-alert set (each has closed=None); a closed alert
-        # simply drops off this list (it never reappears with a closed timestamp),
-        # which is why closure is handled by absence-based resolve in save().
-        data = self.client.get("message")
-        fetch_ok = data is not None
-        if data:
-            for msg in data:
-                sev = (msg.get("current_severity") or msg.get("severity") or "").lower()
-                messages.append(
-                    {
-                        "array_name": self.array_name,
-                        "vendor": "pure",
-                        "message_id": msg.get("id"),
-                        "event": msg.get("event", ""),
-                        "severity": sev,
-                        "component_type": msg.get("component_type", ""),
-                        "component_name": msg.get("component_name", ""),
-                        "opened": msg.get("opened", ""),
-                        "closed": msg.get("closed") or "",
-                        "expected": msg.get("expected", ""),
-                        "actual": msg.get("actual", ""),
-                        "collected_at": datetime.now().isoformat(),
-                    }
-                )
-        logger.info(f"[{self.array_name}] {len(messages)} open alerts collected")
+        # REST 2.x alerts filtered to state='open'. The v1 `message` list is the
+        # alert HISTORY: closed alerts stay in it with closed=None (probe psompa03b
+        # 2026-12-03: 60 listed, all 60 state=closed in v2, oldest from 2022), so
+        # USM showed 822 "open" Pure alerts of which 3 had ever resolved.
+        # v1 ids carry over: an alert's v2 `name` is its v1 `id`.
+        items = self.client.get_v2("alerts", params={"filter": "state='open'"})
+        fetch_ok = items is not None
+        messages = [m for m in (v2_alert_to_message(a, self.array_name) for a in (items or [])) if m]
+        logger.info(f"[{self.array_name}] {len(messages)} open alerts collected"
+                    + ("" if fetch_ok else " (REST 2 alerts unavailable — keeping stored state)"))
         return {"messages": messages, "fetch_ok": fetch_ok}
 
     def save(self, data: Dict[str, Any], result: CollectorResult) -> bool:

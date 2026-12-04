@@ -14,6 +14,7 @@ from app.db.session import get_db_cursor
 from app.services.notification import send_teams_alert
 from app.collectors.alert_utils import (
     opened_recently, resolve_absent_alerts, dispatch_datadog_new, push_datadog_resolutions,
+    adopt_open_alert, normalize_severity, stable_message_id, to_iso_utc,
 )
 from app.core.config import get_settings
 from app.schemas.array import ArrayConfig
@@ -24,13 +25,31 @@ SCHEMA = settings.db_schema
 
 ALERT_SEVERITIES = {"critical", "warning"}
 
-_SEVERITY_MAP = {
-    "critical": "critical",
-    "major": "warning",
-    "minor": "info",
-    "warning": "warning",
-    "info": "info",
-}
+def problem_to_message(prob: dict, array_name: str) -> dict:
+    """One ZFSSA fault-management problem -> a messages row.
+
+    message_id: stable md5 of the problem uuid (hash() was salted per process, so
+    every pod restart re-inserted and re-notified every open problem).
+    opened: `diagnosed` is a JavaScript date string ("Wed Dec 02 2026 21:30:26
+    GMT+0000 (UTC)") that opened_recently() could not parse, so long-open problems
+    passed the notification recency gate; stored as ISO UTC now. The raw string is
+    kept in `opened_raw` to match rows stored before the change."""
+    diagnosed = prob.get("diagnosed", "") or ""
+    return {
+        "array_name": array_name,
+        "vendor": "oracle",
+        "message_id": stable_message_id("oracle", prob.get("uuid", "")),
+        "event": (prob.get("description", "") or "")[:500],
+        "severity": normalize_severity(prob.get("severity")),
+        "component_type": prob.get("type", ""),
+        "component_name": (prob.get("impact", "") or "")[:255],
+        "opened": to_iso_utc(diagnosed),
+        "opened_raw": diagnosed,
+        "closed": "",
+        "expected": "",
+        "actual": prob.get("action", ""),
+        "collected_at": datetime.now().isoformat(),
+    }
 
 
 @CollectorRegistry.register("oracle", "alerts")
@@ -59,23 +78,7 @@ class OracleAlertsCollector(BaseCollector):
             for prob_entry in data["problems"]:
                 # Handle both flat and nested response formats
                 prob = prob_entry.get("problem", prob_entry) if isinstance(prob_entry.get("problem"), dict) else prob_entry
-                severity_raw = (prob.get("severity", "") or "").lower()
-                severity = _SEVERITY_MAP.get(severity_raw, "info")
-
-                messages.append({
-                    "array_name": self.array_name,
-                    "vendor": "oracle",
-                    "message_id": hash(prob.get("uuid", "")) % 2147483647,
-                    "event": prob.get("description", "")[:500],
-                    "severity": severity,
-                    "component_type": prob.get("type", ""),
-                    "component_name": (prob.get("impact", "") or "")[:255],
-                    "opened": prob.get("diagnosed", ""),
-                    "closed": "",
-                    "expected": "",
-                    "actual": prob.get("action", ""),
-                    "collected_at": datetime.now().isoformat(),
-                })
+                messages.append(problem_to_message(prob, self.array_name))
 
         # Note: /system/v1/alerts does not exist on ZFS — only /problem/v1/problems
 
@@ -95,6 +98,18 @@ class OracleAlertsCollector(BaseCollector):
                         (msg["array_name"], msg["message_id"]),
                     )
                     existing = cursor.fetchone()
+                    # First run with stable ids: re-key the open row stored under
+                    # the old per-process id instead of inserting a duplicate.
+                    if not existing and adopt_open_alert(
+                            cursor, SCHEMA, msg["array_name"], "oracle", msg["message_id"],
+                            msg["event"], (msg["opened"], msg.get("opened_raw")),
+                            [m["message_id"] for m in messages]):
+                        cursor.execute(
+                            f"SELECT id, alerted, teams_notified "
+                            f"FROM {SCHEMA}.messages WHERE array_name=? AND message_id=?",
+                            (msg["array_name"], msg["message_id"]),
+                        )
+                        existing = cursor.fetchone()
 
                     if existing:
                         cursor.execute(

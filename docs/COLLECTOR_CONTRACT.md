@@ -177,9 +177,21 @@ collected_at is **DATETIME2** (safe for DATEADD/DATEDIFF). Same metric columns a
 
 ### messages — alerts/events (UNIQUE array_name + message_id)
 message_id (INT), event/severity/component_type/component_name (NVARCHAR), opened/closed (NVARCHAR), teams_notified (DATETIME2), snow_ticket (NVARCHAR(100)), suppressed/resolved (BIT).
+- `message_id` must be STABLE across processes: the vendor's own number, or
+  `alert_utils.stable_message_id(...)` (md5). Never Python's `hash()` — it is salted per
+  process, so every restart re-inserted and re-notified every open alert.
+- `severity` comes from `alert_utils.normalize_severity()` (one scale for every vendor).
+- `opened` is ISO 8601 where the vendor allows it (`alert_utils.to_iso_utc()`), so the
+  notification recency gate can read it.
 
 ### volumes_cache — volume inventory (UNIQUE array_name + volume_name)
-size/used (BIGINT bytes), data_reduction/total_reduction (FLOAT), snapshots (INT), serial/created (NVARCHAR), hosts/host_groups/protection_groups (NVARCHAR(MAX) JSON), notes (NVARCHAR(MAX)).
+size/used (BIGINT bytes), data_reduction/total_reduction (FLOAT), snapshots (INT — snapshot SPACE in bytes, not a count), serial/created (NVARCHAR), hosts/host_groups/protection_groups (NVARCHAR(MAX) JSON), notes (NVARCHAR(MAX) — legacy, no longer read or written).
+
+### volume_notes — user notes on volumes (UNIQUE array_name + volume_name)
+note (NVARCHAR(MAX)), updated_at (DATETIME2). Kept out of volumes_cache because four vendors'
+volume saves DELETE + re-INSERT their rows every cycle, which erased notes. Created (and old
+notes copied over) by `init_volume_notes()` at startup; read/written only by the volumes API.
+Collectors never touch it.
 
 ### hosts_cache — host inventory (UNIQUE array_name + host_name)
 iqn/wwn/nqn (NVARCHAR(500)), host_group (NVARCHAR), volumes (NVARCHAR(MAX) JSON).
