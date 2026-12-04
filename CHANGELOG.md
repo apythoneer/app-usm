@@ -30,6 +30,12 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
+- **Backup failures: Datadog events only for jobs from the last 24 hours.** (#PR)
+  cvlt-backup-summary now runs PJ's v2 script: `send_failure_events()` only considers jobs
+  that started in the last 24 hours, instead of the whole job history. In prod this cuts
+  the failure events sent per hourly run from 165 to 116. Resolution events are unchanged.
+  Ships as a new `ghcr.io/apythoneer/cvlt-backup-summary` image; deploy with the manual
+  `Deploy cvlt-backup-summary` workflow.
 - **One active-alert count everywhere.** (#133) The Dashboard, the Alerts page, the array table, Fleet
   and the assistant now count an active alert once per array + event + component (the latest
   firing; repeats show in Occurrences). NetApp stores every firing as its own row, so one array
