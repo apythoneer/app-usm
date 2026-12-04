@@ -30,7 +30,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
-- **Backup failures: Datadog events only for jobs from the last 24 hours.** (#PR)
+- **Backup failures: Datadog events only for jobs from the last 24 hours.** (#135)
   cvlt-backup-summary now runs PJ's v2 script: `send_failure_events()` only considers jobs
   that started in the last 24 hours, instead of the whole job history. In prod this cuts
   the failure events sent per hourly run from 165 to 116. Resolution events are unchanged.
