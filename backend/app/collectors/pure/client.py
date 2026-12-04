@@ -11,6 +11,9 @@ from typing import Optional, Any, Dict
 
 from app.services.keepass import get_credentials
 from app.core.config import get_settings
+from app.collectors.base import (
+    describe_credential_error, describe_http_status, describe_request_error, missing_credentials,
+)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -39,6 +42,7 @@ class PureClient:
         self._set_host(self._hosts[0] if self._hosts else array_name)
         self.session: Optional[requests.Session] = None
         self._v2_token: Optional[str] = None
+        self.last_error: Optional[str] = None   # classified reason for the last failure
 
     def _set_host(self, host: str):
         self.host = host
@@ -46,8 +50,10 @@ class PureClient:
         self.v2_base = f"https://{host}/api/{API_V2}"
 
     def authenticate(self) -> bool:
+        self.last_error = None
         api_token = self._get_api_token()
         if not api_token:
+            self.last_error = self.last_error or missing_credentials(f"PureStorage_API_{self.array_name}")
             logger.error(f"[{self.array_name}] No API token from KeePass")
             return False
 
@@ -70,16 +76,13 @@ class PureClient:
                     return True
                 # The array answered but rejected the token — another address for
                 # the same array won't help.
+                self.last_error = describe_http_status(resp.status_code, host)
                 logger.error(f"[{self.array_name}] Auth HTTP {resp.status_code} from {host} "
                              f"(API token rejected — check KeePass PureStorage_API_{self.array_name})")
                 return False
-            except requests.exceptions.ConnectionError as e:
-                last_reason = ("DNS did not resolve" if "gaierror" in repr(e) or "Name or service" in str(e)
-                               else "host unreachable") + f" ({host})"
-            except requests.exceptions.Timeout:
-                last_reason = f"timeout ({host})"
             except Exception as e:
-                last_reason = f"{str(e)[:60]} ({host})"
+                last_reason = describe_request_error(e, host)
+        self.last_error = last_reason or "no host to try"
         logger.error(f"[{self.array_name}] Cannot reach any host {self._hosts} ({last_reason})")
         return False
 
@@ -95,8 +98,10 @@ class PureClient:
             )
             if resp.status_code == 200:
                 return resp.json()
+            self.last_error = describe_http_status(resp.status_code, self.host, f"GET {endpoint}")
             logger.warning(f"[{self.array_name}] GET {endpoint} → HTTP {resp.status_code}")
         except Exception as e:
+            self.last_error = f"GET {endpoint}: " + describe_request_error(e, self.host)
             logger.error(f"[{self.array_name}] GET {endpoint} error: {e}")
         return None
 
@@ -126,13 +131,25 @@ class PureClient:
             if resp.status_code == 200:
                 j = resp.json()
                 return j.get("items", j) if isinstance(j, dict) else j
+            self.last_error = describe_http_status(resp.status_code, self.host, f"REST 2 GET {endpoint}")
             logger.debug(f"[{self.array_name}] v2 GET {endpoint} -> {resp.status_code}")
         except Exception as e:
+            self.last_error = f"REST 2 GET {endpoint}: " + describe_request_error(e, self.host)
             logger.debug(f"[{self.array_name}] v2 GET {endpoint} error: {e}")
         return None
 
     def disconnect(self):
         if self.session:
+            # End the REST 2 session too: get_v2() opens one per collector run and it
+            # was never closed, leaving sessions to pile up on the array until they
+            # timed out.
+            if self._v2_token:
+                try:
+                    self.session.post(f"{self.v2_base}/logout",
+                                      headers={"x-auth-token": self._v2_token}, timeout=5)
+                except Exception:
+                    pass
+                self._v2_token = None
             try:
                 self.session.delete(f"{self.base_url}/auth/session", timeout=5)
             except Exception:
@@ -141,10 +158,12 @@ class PureClient:
 
     def _get_api_token(self) -> Optional[str]:
         """Fetch per-array API token from KeePass."""
+        key = f"PureStorage_API_{self.array_name}"
         try:
-            creds = get_credentials(f"PureStorage_API_{self.array_name}")
+            creds = get_credentials(key)
             return creds.get("password") or creds.get("Password")
         except Exception as e:
+            self.last_error = describe_credential_error(e, key)
             logger.error(f"[{self.array_name}] KeePass error: {e}")
             return None
 

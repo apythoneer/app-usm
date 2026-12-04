@@ -11,6 +11,9 @@ from typing import Optional, Any, Dict
 
 from app.services.keepass import get_credentials
 from app.core.config import get_settings
+from app.collectors.base import (
+    describe_credential_error, describe_http_status, describe_request_error, missing_credentials,
+)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -40,17 +43,21 @@ class StorageGridClient:
         self.base_url = f"https://{self.host}:443/api/v3"
         self.session: Optional[requests.Session] = None
         self.token: Optional[str] = None
+        self.last_error: Optional[str] = None   # classified reason for the last failure
 
     def authenticate(self) -> bool:
         """Authenticate via bearer token, trying each candidate host in turn."""
+        self.last_error = None
         try:
             creds = get_credentials(self.cred_key)
             username = creds.get("username") or ""
             password = creds.get("password") or ""
             if not username or not password:
+                self.last_error = missing_credentials(self.cred_key)
                 logger.error(f"[{self.array_name}] Missing credentials from '{self.cred_key}'")
                 return False
         except Exception as e:
+            self.last_error = describe_credential_error(e, self.cred_key)
             logger.error(f"[{self.array_name}] KeePass error: {e}")
             return False
 
@@ -82,15 +89,15 @@ class StorageGridClient:
                 # Credentials rejected — no point trying other hosts with the
                 # same creds, and the box is clearly reachable.
                 if resp.status_code in (401, 403):
+                    self.last_error = describe_http_status(resp.status_code, host)
                     logger.error(f"[{self.array_name}] Credentials rejected (HTTP {resp.status_code})")
                     return False
-                last_err = f"HTTP {resp.status_code}"
-            except requests.exceptions.ConnectionError as e:
-                last_err = "unreachable" if "gaierror" not in repr(e) else "DNS did not resolve"
-                continue  # try the next candidate host
+                last_err = describe_http_status(resp.status_code, host) if resp.status_code != 200 \
+                    else f"no token in /authorize response ({host})"
             except Exception as e:
-                last_err = str(e)[:60]
-                continue
+                last_err = describe_request_error(e, host)
+                continue  # try the next candidate host
+        self.last_error = last_err or "no host to try"
         logger.error(
             f"[{self.array_name}] Cannot reach any host {self._hosts} ({last_err}) — "
             f"connectivity/inventory issue, not credentials."
@@ -128,10 +135,13 @@ class StorageGridClient:
             resp = self.session.get(url, params=params, timeout=timeout)
             if resp.status_code == 200:
                 return resp.json()
+            self.last_error = describe_http_status(resp.status_code, self.host, f"GET {endpoint}")
             logger.warning(f"[{self.array_name}] GET {endpoint} → HTTP {resp.status_code}")
-        except requests.Timeout:
+        except requests.Timeout as e:
+            self.last_error = f"GET {endpoint}: " + describe_request_error(e, self.host)
             logger.warning(f"[{self.array_name}] GET {endpoint} timed out ({timeout}s)")
         except Exception as e:
+            self.last_error = f"GET {endpoint}: " + describe_request_error(e, self.host)
             logger.error(f"[{self.array_name}] GET {endpoint} error: {e}")
         return None
 

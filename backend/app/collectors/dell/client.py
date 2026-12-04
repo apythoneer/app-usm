@@ -10,6 +10,9 @@ from typing import Optional, Any, Dict, List
 
 from app.services.keepass import get_credentials
 from app.core.config import get_settings
+from app.collectors.base import (
+    describe_credential_error, describe_http_status, describe_request_error, missing_credentials,
+)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -27,17 +30,21 @@ class DellUnityClient:
         self.host = fqdn or mgmt_ip or array_name
         self.base_url = f"https://{self.host}:443/api"
         self.session: Optional[requests.Session] = None
+        self.last_error: Optional[str] = None   # classified reason for the last failure
 
     def authenticate(self) -> bool:
         """Authenticate via Unity session login with CSRF token."""
+        self.last_error = None
         try:
             creds = get_credentials(self.cred_key)
             username = creds.get("username") or ""
             password = creds.get("password") or ""
             if not username or not password:
+                self.last_error = missing_credentials(self.cred_key)
                 logger.error(f"[{self.array_name}] Missing credentials from '{self.cred_key}'")
                 return False
         except Exception as e:
+            self.last_error = describe_credential_error(e, self.cred_key)
             logger.error(f"[{self.array_name}] KeePass error: {e}")
             return False
 
@@ -62,8 +69,10 @@ class DellUnityClient:
                     session.headers["EMC-CSRF-TOKEN"] = csrf
                 self.session = session
                 return True
+            self.last_error = describe_http_status(resp.status_code, self.host)
             logger.error(f"[{self.array_name}] Auth HTTP {resp.status_code}")
         except Exception as e:
+            self.last_error = describe_request_error(e, self.host)
             logger.error(f"[{self.array_name}] Auth error: {e}")
         return False
 
@@ -80,10 +89,13 @@ class DellUnityClient:
             resp = self.session.get(url, params=p, timeout=timeout)
             if resp.status_code == 200:
                 return resp.json()
+            self.last_error = describe_http_status(resp.status_code, self.host, f"GET {resource_type}")
             logger.warning(f"[{self.array_name}] GET {resource_type} → HTTP {resp.status_code}")
-        except requests.Timeout:
+        except requests.Timeout as e:
+            self.last_error = f"GET {resource_type}: " + describe_request_error(e, self.host)
             logger.warning(f"[{self.array_name}] GET {resource_type} timed out ({timeout}s)")
         except Exception as e:
+            self.last_error = f"GET {resource_type}: " + describe_request_error(e, self.host)
             logger.error(f"[{self.array_name}] GET {resource_type} error: {e}")
         return None
 
