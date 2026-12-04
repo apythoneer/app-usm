@@ -5,14 +5,17 @@ import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts'
 import { arraysApi } from '@/api/arrays'
-import { formatTB as tb } from '@/utils/formatters'
+import { formatTB as tb, formatTBTick as tbTick } from '@/utils/formatters'
 import type { CapacityHistoryResponse, CapacityHistoryPoint } from '@/api/types'
 
 // Match the dashboard's existing recharts palette (the brand here). Used vs Free
-// are components of the SAME measure (TB), so a stacked area is one measure split
+// are components of the SAME measure (TiB), so a stacked area is one measure split
 // into parts — not a dual-axis chart.
 const C_USED = '#2A78D6'   // brand blue
 const C_FREE = '#4b5563'   // muted gray (headroom)
+// An array that misses a day keeps its last reading for up to this many days, so
+// a collection gap doesn't show as a capacity "cliff"; after that it drops out.
+const FILL_DAYS = 3
 const RANGES = [
   { d: 30, label: '30d' }, { d: 90, label: '90d' }, { d: 180, label: '180d' }, { d: 365, label: '1y' },
 ]
@@ -39,7 +42,22 @@ export default function CapacityExplorer() {
     queryFn: () => arraysApi.capacityHistory(days),
   })
 
-  const arrays = data?.arrays ?? []
+  // Fleet membership (one identity per NetApp cluster, no disabled arrays) — the
+  // same list the Fleet page and dashboard count, so this page can't triple-count
+  // a NetApp cluster registered under three names.
+  const { data: fleet } = useQuery({
+    queryKey: ['fleet-overview'],
+    queryFn: () => arraysApi.fleetOverview(),
+    staleTime: 60_000,
+  })
+  const members = useMemo(
+    () => (fleet ? new Set(fleet.arrays.map((a) => a.name)) : null),
+    [fleet],
+  )
+  const arrays = useMemo(
+    () => (data?.arrays ?? []).filter((a) => !members || members.has(a.array_name)),
+    [data, members],
+  )
   const points = data?.points ?? []
 
   const vendors = useMemo(() => [...new Set(arrays.map(a => a.vendor))].sort(), [arrays])
@@ -62,31 +80,55 @@ export default function CapacityExplorer() {
     return names
   }, [arrays, vendor, model, groups])
 
-  // aggregate the filtered subset: per-day sum(used) / sum(total); last point per array
+  // Aggregate the filtered subset per day. Each array contributes its reading for
+  // the day, or — if it missed the day — its last reading from up to FILL_DAYS
+  // earlier. Summing only the arrays that happened to report each day made a
+  // false ~9.5k TiB cliff whenever arrays stopped reporting. Today's partial day
+  // (UTC, still filling) is left out, so the KPIs below equal the last point.
   const { series, lastByArray } = useMemo(() => {
-    const byDay = new Map<string, { used: number; total: number }>()
-    const last = new Map<string, CapacityHistoryPoint>()
+    const today = new Date().toISOString().slice(0, 10)
+    const byArray = new Map<string, Map<string, CapacityHistoryPoint>>()
+    const daySet = new Set<string>()
     for (const p of points) {
-      if (!selected.has(p.a)) continue
-      const day = byDay.get(p.d) ?? { used: 0, total: 0 }
-      day.used += p.used_tb; day.total += p.total_tb
-      byDay.set(p.d, day)
-      last.set(p.a, p)   // points are day-ascending, so last wins
+      if (!selected.has(p.a) || p.d >= today) continue
+      daySet.add(p.d)
+      let m = byArray.get(p.a)
+      if (!m) { m = new Map(); byArray.set(p.a, m) }
+      m.set(p.d, p)
     }
-    const series = [...byDay.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([d, v]) => ({ d, used: Math.round(v.used), free: Math.round(Math.max(v.total - v.used, 0)), usable: Math.round(v.total) }))
-    return { series, lastByArray: last }
+    const days = [...daySet].sort()
+    const gap = (a: string, b: string) => Math.round((Date.parse(a) - Date.parse(b)) / 86_400_000)
+    const last = new Map<string, CapacityHistoryPoint>()
+    const series = days.map((d) => {
+      let used = 0, total = 0
+      for (const [a, m] of byArray) {
+        const hit = m.get(d)
+        if (hit) { last.set(a, hit) }
+        const p = hit ?? last.get(a)
+        if (!p) continue
+        if (!hit && gap(d, p.d) > FILL_DAYS) continue
+        used += p.used_tb; total += p.total_tb
+      }
+      return { d, used: Math.round(used), free: Math.round(Math.max(total - used, 0)), usable: Math.round(total) }
+    })
+    // arrays counted in the last point (reported within FILL_DAYS of it)
+    const lastDay = days[days.length - 1]
+    const current = new Map<string, CapacityHistoryPoint>()
+    for (const [a, p] of last) {
+      if (lastDay && gap(lastDay, p.d) <= FILL_DAYS) current.set(a, p)
+    }
+    return { series, lastByArray: current }
   }, [points, selected])
 
-  // KPIs from the latest reading of each selected array
+  // KPIs = the chart's last point. Utilisation is capacity-weighted
+  // (sum used / sum usable), not a mean of per-array percentages.
   const kpi = useMemo(() => {
     const rows = [...lastByArray.values()]
     const n = rows.length
     const totalUsed = rows.reduce((s, r) => s + r.used_tb, 0)
     const totalUsable = rows.reduce((s, r) => s + r.total_tb, 0)
-    const avgUsedPct = n ? rows.reduce((s, r) => s + r.used_pct, 0) / n : 0
-    return { n, totalUsed, totalUsable, avgUsedPct, avgFreePct: 100 - avgUsedPct }
+    const usedPct = totalUsable > 0 ? (totalUsed / totalUsable) * 100 : 0
+    return { n, totalUsed, totalUsable, usedPct, freePct: totalUsable > 0 ? 100 - usedPct : 0 }
   }, [lastByArray])
 
   // per-array list (latest), busiest first
@@ -191,13 +233,13 @@ export default function CapacityExplorer() {
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <KpiCard label="Arrays" value={String(kpi.n)} />
           <KpiCard label="Used" value={tb(kpi.totalUsed)} sub={`of ${tb(kpi.totalUsable)} usable`} />
-          <KpiCard label="Avg Used %" value={`${kpi.avgUsedPct.toFixed(1)}%`} />
-          <KpiCard label="Avg Free %" value={`${kpi.avgFreePct.toFixed(1)}%`} />
+          <KpiCard label="Used %" value={`${kpi.usedPct.toFixed(1)}%`} sub="used / usable" />
+          <KpiCard label="Free %" value={`${kpi.freePct.toFixed(1)}%`} sub="free / usable" />
         </div>
 
         {/* Capacity trend */}
         <div className="card">
-          <h3 className="text-sm font-semibold text-gray-300 mb-2">Capacity Trend <span className="text-gray-600 text-xs">— Used vs Free (TB), {kpi.n} arrays</span></h3>
+          <h3 className="text-sm font-semibold text-gray-300 mb-2">Capacity Trend <span className="text-gray-600 text-xs">— Used vs Free, {kpi.n} arrays · complete days (UTC), gaps up to {FILL_DAYS}d carried forward</span></h3>
           {isError ? (
             <p className="text-red-400 text-sm py-8 text-center">Failed to load capacity history.</p>
           ) : isLoading ? (
@@ -209,10 +251,10 @@ export default function CapacityExplorer() {
               <AreaChart data={series} margin={{ top: 4, right: 12, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
                 <XAxis dataKey="d" tick={{ fill: '#9ca3af', fontSize: 11 }} minTickGap={40} />
-                <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} width={48} />
+                <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} tickFormatter={tbTick} width={64} />
                 <Tooltip contentStyle={{ background: '#1f2937', border: '1px solid #374151', borderRadius: 8 }}
                   itemStyle={{ color: '#e5e7eb' }} labelStyle={{ color: '#e5e7eb' }}
-                  formatter={(v: number, n: string) => [`${v.toLocaleString()} TB`, n]} />
+                  formatter={(v: number, n: string) => [tb(v), n]} />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
                 <Area type="monotone" dataKey="used" name="Used" stackId="1" stroke={C_USED} fill={C_USED} fillOpacity={0.85} strokeWidth={2} />
                 <Area type="monotone" dataKey="free" name="Free" stackId="1" stroke={C_FREE} fill={C_FREE} fillOpacity={0.5} strokeWidth={2} />
@@ -223,11 +265,11 @@ export default function CapacityExplorer() {
 
         {/* Per-array list */}
         <div className="card">
-          <h3 className="text-sm font-semibold text-gray-300 mb-2">By Array <span className="text-gray-600 text-xs">— latest, busiest first</span></h3>
+          <h3 className="text-sm font-semibold text-gray-300 mb-2">By Array <span className="text-gray-600 text-xs">— as of the last complete day, busiest first</span></h3>
           <div className="overflow-x-auto max-h-96 overflow-y-auto">
             <table className="w-full text-xs">
               <thead className="text-gray-500 sticky top-0 bg-gray-900/80">
-                <tr className="text-left"><th className="py-1 pr-3">Array</th><th className="pr-3 text-right">Used TB</th><th className="pr-3 text-right">Usable TB</th><th className="text-right">Used %</th></tr>
+                <tr className="text-left"><th className="py-1 pr-3">Array</th><th className="pr-3 text-right">Used</th><th className="pr-3 text-right">Usable</th><th className="text-right">Used %</th></tr>
               </thead>
               <tbody>
                 {arrayRows.map(r => (

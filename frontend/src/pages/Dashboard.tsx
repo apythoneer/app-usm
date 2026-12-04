@@ -19,6 +19,8 @@ import {
   formatReduction, severityBg, usedPctColor
 } from '@/utils/formatters'
 
+import { fmtDateTime } from '@/utils/time'
+
 // ── Cloud provider icons ─────────────────────────────────────────────────────
 
 const PROVIDER_ICONS: Record<string, string> = {
@@ -161,6 +163,18 @@ function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
             <p className="text-gray-500 text-sm py-4 text-center">No data available</p>
           ) : tab === 'overview' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {data.data_status === 'never' && (
+                <p className="col-span-2 text-xs px-3 py-2 rounded-lg border border-gray-700 bg-gray-800/60 text-gray-400">
+                  Never collected — this array is enabled but no metrics have been received yet. Check its
+                  credentials and network reachability in Settings.
+                </p>
+              )}
+              {data.data_status === 'stale' && (
+                <p className="col-span-2 text-xs px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-400">
+                  Stale — last collected {fmtDateTime(data.collected_at)}. The figures below are the last known
+                  values and are not counted in fleet totals.
+                </p>
+              )}
               {/* Identity */}
               <div className="col-span-2 bg-gray-800 rounded-lg p-3">
                 <h4 className="text-xs text-gray-500 uppercase tracking-wide mb-2">Identity</h4>
@@ -274,6 +288,29 @@ function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
   )
 }
 
+// ── Freshness badge ───────────────────────────────────────────────────────────
+// Arrays whose last collection is older than the fleet freshness window are
+// listed but NOT counted in fleet totals; never-collected arrays have no data.
+function DataBadge({ status, collectedAt }: { status?: string; collectedAt?: string }) {
+  if (status === 'stale') {
+    return (
+      <span className="text-[10px] px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-400"
+            title={`Last collected ${fmtDateTime(collectedAt)} — left out of fleet totals until it reports again`}>
+        stale
+      </span>
+    )
+  }
+  if (status === 'never') {
+    return (
+      <span className="text-[10px] px-1.5 py-0.5 rounded border border-gray-600 bg-gray-800 text-gray-400"
+            title="Enabled, but no metrics have been collected for this array yet">
+        never collected
+      </span>
+    )
+  }
+  return null
+}
+
 // ── Array row ─────────────────────────────────────────────────────────────────
 
 function ArrayRow({ array, onDblClick }: { array: ArraySummary; onDblClick: () => void }) {
@@ -284,6 +321,7 @@ function ArrayRow({ array, onDblClick }: { array: ArraySummary; onDblClick: () =
         <div className="flex items-center gap-2">
           <span className={`w-2 h-2 rounded-full flex-shrink-0 ${sc.dot}`} />
           <span className="truncate max-w-xs font-mono text-xs">{array.array_name}</span>
+          <DataBadge status={array.data_status} collectedAt={array.collected_at} />
         </div>
       </td>
       <td className="px-4 py-2.5 text-sm"><VendorBadge vendor={array.vendor} /></td>
@@ -653,6 +691,7 @@ function ArraysTableModal({ onClose, onSelectArray }: {
                           <div className="flex items-center gap-2">
                             <span className={`w-2 h-2 rounded-full flex-shrink-0 ${sc.dot}`} />
                             <span className="font-mono text-xs text-white truncate max-w-[200px]">{r.array_name}</span>
+                            <DataBadge status={r.data_status} collectedAt={r.collected_at} />
                           </div>
                         </td>
                         <td className="px-3 py-2"><VendorBadge vendor={r.vendor} /></td>
@@ -784,8 +823,15 @@ export default function Dashboard() {
     return { onPremArrays: onPrem, cloudArrays: cloud }
   }, [filteredArrays])
 
-  const criticalCount = alerts.filter((a) => a.severity === 'critical').length
-  const warningCount  = alerts.filter((a) => a.severity === 'warning').length
+  // Per-severity ACTIVE counts across the whole fleet come from fleet-stats; the
+  // alerts list below is only the first 50, so counting it under-reported badly
+  // (12 shown vs 7,382 critical). Fall back to the list only if fleet-stats failed.
+  const fleetCounts = fleet?.critical_alerts != null && fleet?.warning_alerts != null
+  const criticalCount = fleetCounts ? fleet!.critical_alerts! : alerts.filter((a) => a.severity === 'critical').length
+  const warningCount  = fleetCounts ? fleet!.warning_alerts! : alerts.filter((a) => a.severity === 'warning').length
+  const countsUnavailable = fleetCounts ? false : alertsError
+  // Capacity-weighted (used / usable) — the same figure Capacity and Fleet show.
+  const utilPct = fleet?.utilization_pct ?? fleet?.avg_utilization_pct ?? null
 
   return (
     <div className="space-y-6">
@@ -812,7 +858,9 @@ export default function Dashboard() {
       <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3">
         <StatCard icon={Server} label="Arrays"
           value={String(fleet?.total_arrays ?? arrays.length)}
-          sub="view all →"
+          sub={fleet?.reporting_arrays != null && fleet.reporting_arrays !== fleet.total_arrays
+            ? `${fleet.reporting_arrays} reporting · view all →`
+            : 'view all →'}
           onClick={() => setShowArraysTable(true)} />
         <StatCard icon={Database} label="Total Capacity"
           value={formatTB(fleet?.total_capacity_tb)}
@@ -820,7 +868,7 @@ export default function Dashboard() {
           onClick={() => navigate('/capacity')} />
         <StatCard icon={HardDrive} label="Used"
           value={formatTB(fleet?.total_used_tb)}
-          sub={fleet?.avg_utilization_pct != null ? `${fleet.avg_utilization_pct.toFixed(1)}% avg` : undefined}
+          sub={utilPct != null ? `${utilPct.toFixed(1)}% of usable` : undefined}
           onClick={() => navigate('/capacity')} />
         <StatCard icon={BarChart2} label="Data Reduction"
           value={fleet?.avg_data_reduction != null ? formatReduction(fleet.avg_data_reduction) : '—'}
@@ -836,12 +884,13 @@ export default function Dashboard() {
           sub={fleet?.total_volumes != null ? `${fleet.total_volumes} volumes` : undefined}
           onClick={() => navigate('/hosts')} />
         <StatCard icon={AlertTriangle} label="Active Alerts"
-          value={(fleetError && alertsError) ? '—' : String(fleet?.active_alerts ?? alerts.length)}
-          sub={alertsError ? 'unavailable'
-            : criticalCount > 0 ? `${criticalCount} critical`
-            : warningCount > 0 ? `${warningCount} warning`
+          value={(fleetError && alertsError) ? '—' : (fleet?.active_alerts ?? alerts.length).toLocaleString()}
+          sub={countsUnavailable ? 'unavailable'
+            : criticalCount > 0 || warningCount > 0
+              ? [criticalCount > 0 && `${criticalCount.toLocaleString()} critical`,
+                 warningCount > 0 && `${warningCount.toLocaleString()} warning`].filter(Boolean).join(' · ')
             : 'all clear'}
-          color={alertsError ? 'text-gray-400'
+          color={countsUnavailable ? 'text-gray-400'
             : criticalCount > 0 ? 'text-red-400'
             : warningCount > 0 ? 'text-yellow-400'
             : 'text-green-400'}
@@ -966,7 +1015,7 @@ export default function Dashboard() {
                     <td className="px-4 py-2 text-gray-200 font-mono text-xs">{alert.array_name}</td>
                     <td className="px-4 py-2 text-gray-400 max-w-xs truncate">{alert.event || '—'}</td>
                     <td className="px-4 py-2 text-gray-500">{alert.component_name || alert.component_type || '—'}</td>
-                    <td className="px-4 py-2 text-gray-500">{alert.opened || '—'}</td>
+                    <td className="px-4 py-2 text-gray-500 whitespace-nowrap">{fmtDateTime(alert.opened)}</td>
                   </tr>
                 ))}
               </tbody>

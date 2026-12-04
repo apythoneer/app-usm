@@ -10,6 +10,7 @@ from datetime import datetime
 
 from app.db.session import get_db_cursor
 from app.core.config import get_settings
+from app.services.fleet_scope import fleet_summary, load_scope
 
 logger = logging.getLogger("usm.stats")
 settings = get_settings()
@@ -25,69 +26,45 @@ def calculate_daily_stats() -> bool:
     logger.info(f"Calculating daily stats for {stat_date}...")
 
     try:
-        with get_db_cursor() as cursor:
+        # Same definition of the fleet as /arrays/fleet-stats (services/
+        # fleet_scope): one identity per NetApp cluster, no disabled arrays,
+        # capacity and performance only from arrays reported within
+        # FLEET_FRESHNESS_HOURS, utilisation = used / usable (capacity-weighted),
+        # latency averaged over arrays that report it. The daily trend and the
+        # fleet forecast read these rows, so they now match the dashboard.
+        fs = fleet_summary(load_scope(max_age=0))
+        total_arrays = fs["total_arrays"]
+        total_volumes = fs["total_volumes"]
+        total_hosts = fs["total_hosts"]
+        total_cap_tb = fs["total_capacity_tb"] or 0.0
+        total_used_tb = fs["total_used_tb"] or 0.0
+        avg_util_pct = fs["utilization_pct"] or 0.0
+        avg_dr = fs["avg_data_reduction"] or 1.0
 
+        # Alert counts (active = unresolved and not suppressed, as on the
+        # dashboard; resolved = all-time resolved), same arrays as above.
+        critical_alerts = fs["critical_alerts"]
+        warning_alerts = fs["warning_alerts"]
+        info_alerts = fs["info_alerts"]
+        with get_db_cursor() as cursor:
+            cursor.execute(f"SELECT array_name, COUNT(*) FROM {SCHEMA}.messages "
+                           f"WHERE resolved = 1 GROUP BY array_name")
+            resolved = cursor.fetchall()
+        excluded = load_scope().excluded
+        resolved_alerts = sum(int(n or 0) for name, n in resolved if name not in excluded)
+
+        # Performance averages over the arrays that report performance
+        # ("nothing reported" is stored as 0, as before)
+        avg_read_lat = fs["avg_read_latency_us"] or 0.0
+        avg_write_lat = fs["avg_write_latency_us"] or 0.0
+        avg_iops = (fs["total_iops"] / fs["reporting_arrays"]) if fs["reporting_arrays"] else 0.0
+
+        with get_db_cursor() as cursor:
             # Delete existing row for today (idempotent upsert)
             cursor.execute(
                 f"DELETE FROM {SCHEMA}.daily_stats WHERE stat_date = ?",
                 (stat_date,),
             )
-
-            # Array count
-            cursor.execute(
-                f"SELECT COUNT(DISTINCT array_name) FROM {SCHEMA}.metrics_current"
-            )
-            total_arrays = cursor.fetchone()[0] or 0
-
-            # Volume + host counts
-            cursor.execute(f"SELECT COUNT(*) FROM {SCHEMA}.volumes_cache")
-            total_volumes = cursor.fetchone()[0] or 0
-
-            cursor.execute(f"SELECT COUNT(*) FROM {SCHEMA}.hosts_cache")
-            total_hosts = cursor.fetchone()[0] or 0
-
-            # Capacity (convert bytes → TB)
-            cursor.execute(f"""
-                SELECT
-                    SUM(CAST(capacity_total AS FLOAT)) / 1099511627776.0,
-                    SUM(CAST(capacity_used  AS FLOAT)) / 1099511627776.0,
-                    AVG(capacity_used_pct),
-                    AVG(data_reduction)
-                FROM {SCHEMA}.metrics_current
-            """)
-            cap = cursor.fetchone()
-            total_cap_tb  = cap[0] or 0.0
-            total_used_tb = cap[1] or 0.0
-            avg_util_pct  = cap[2] or 0.0
-            avg_dr        = cap[3] or 1.0
-
-            # Alert counts
-            cursor.execute(f"""
-                SELECT
-                    SUM(CASE WHEN severity = 'critical' AND resolved = 0 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN severity = 'warning'  AND resolved = 0 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN severity NOT IN ('critical','warning') AND resolved = 0 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN resolved = 1 THEN 1 ELSE 0 END)
-                FROM {SCHEMA}.messages
-            """)
-            alerts = cursor.fetchone()
-            critical_alerts  = alerts[0] or 0
-            warning_alerts   = alerts[1] or 0
-            info_alerts      = alerts[2] or 0
-            resolved_alerts  = alerts[3] or 0
-
-            # Performance averages
-            cursor.execute(f"""
-                SELECT
-                    AVG(CAST(read_latency_us  AS FLOAT)),
-                    AVG(CAST(write_latency_us AS FLOAT)),
-                    AVG(CAST(read_iops        AS FLOAT) + CAST(write_iops AS FLOAT))
-                FROM {SCHEMA}.metrics_current
-            """)
-            perf = cursor.fetchone()
-            avg_read_lat  = perf[0] or 0.0
-            avg_write_lat = perf[1] or 0.0
-            avg_iops      = perf[2] or 0.0
 
             cursor.execute(f"""
                 INSERT INTO {SCHEMA}.daily_stats (

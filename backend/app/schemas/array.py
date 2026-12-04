@@ -50,8 +50,10 @@ class ArrayMetrics(BaseModel):
     uptime_seconds: Optional[int] = None
     uptime_str: Optional[str] = None
 
-    # Timestamp
+    # Timestamp + freshness (app/services/fleet_scope.py):
+    # reporting | stale (older than FLEET_FRESHNESS_HOURS) | never (never collected)
     collected_at: Optional[str] = None
+    data_status: Optional[str] = None
 
     # Vendor-specific extras (not in core schema)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -74,6 +76,7 @@ class ArraySummary(BaseModel):
     health_reason: Optional[str] = None
     array_status: Optional[str] = None    # raw vendor string (kept for reference)
     collected_at: Optional[str] = None
+    data_status: Optional[str] = None     # reporting | stale | never (fleet_scope)
 
 
 class ArrayTableRow(BaseModel):
@@ -99,6 +102,7 @@ class ArrayTableRow(BaseModel):
     total_volumes: int = 0
     total_hosts: int = 0
     collected_at: Optional[str] = None
+    data_status: Optional[str] = None     # reporting | stale | never (fleet_scope)
 
 
 class HardwareComponent(BaseModel):

@@ -49,12 +49,20 @@ class NetAppMetricsCollector(BaseCollector):
             "collected_at": datetime.now().isoformat(),
         }
 
-        # Cluster info — version + name
+        # Cluster info — version + name + UUID
         data = self.client.get("cluster")
         if data:
             ver = data.get("version", {})
             full_ver = ver.get("full", "")
             metrics["purity_version"] = full_ver[:50] if full_ver else ""  # column is NVARCHAR(50)
+            # The cluster UUID identifies the CLUSTER behind this array identity.
+            # An AFF-A400 cluster is registered three times (cluster-mgmt name +
+            # both node names from DimStorageFinance) and every identity reads the
+            # same cluster-wide data; services/fleet_scope.py counts one identity
+            # per UUID. Stored in the hardware-inventory document (below), which
+            # the API already reads per array — no schema change needed.
+            metrics["cluster_uuid"] = data.get("uuid")
+            metrics["cluster_name"] = data.get("name")
 
         # Cluster performance metrics — use cluster-level metric embedded in /cluster
         data = self.client.get("cluster", params={"fields": "metric"})
@@ -99,28 +107,56 @@ class NetAppMetricsCollector(BaseCollector):
         except Exception as e:
             logger.debug(f"[{self.array_name}] controller-load sample failed: {e}")
 
-        # NIC utilization — ethernet port throughput vs link speed (two samples ~1s
-        # apart; throughput_raw is cumulative bytes). Only physical ports (speed>0).
+        # NIC utilization — busiest physical ethernet port, as % of its link speed.
+        # Two samples of the cumulative throughput_raw byte counters; the rate uses
+        # the counters' own statistics.timestamp (they don't tick every second).
+        # ONTAP reports `speed` in Mb/s, so a port moves speed * 1e6 / 8 bytes/s per
+        # direction (the old code divided bytes/s by speed/8 as if speed were bit/s,
+        # ~1e6x too high). Ports are keyed by node AND name: every node has an e0a.
         try:
             import time as _t
 
             def _psample():
-                r = self.client.get("network/ethernet/ports", params={"fields": "name,speed,statistics"})
+                r = self.client.get("network/ethernet/ports", params={
+                    "fields": "name,node.name,speed,statistics", "max_records": "5000"})
                 out = {}
                 for p in (r or {}).get("records", []):
-                    tp = ((p.get("statistics", {}) or {}).get("throughput_raw", {}) or {})
-                    out[p.get("name")] = (p.get("speed") or 0, tp.get("total") or 0)
+                    st = p.get("statistics", {}) or {}
+                    tp = st.get("throughput_raw", {}) or {}
+                    key = ((p.get("node") or {}).get("name"), p.get("name"))
+                    out[key] = (p.get("speed") or 0, tp.get("read"), tp.get("write"),
+                                tp.get("total"), _ts(st.get("timestamp")))
                 return out
 
+            def _ts(v):
+                try:
+                    return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+                except (TypeError, ValueError):
+                    return None
+
+            t0 = _t.monotonic()
             a = _psample()
-            _t.sleep(1)
+            _t.sleep(2)
             b = _psample()
+            wall = _t.monotonic() - t0
             utils = []
-            for name, (speed, tot_a) in a.items():
-                _, tot_b = b.get(name, (0, 0))
-                if speed and tot_b and tot_a and tot_b >= tot_a:
-                    bytes_per_s = tot_b - tot_a
-                    utils.append(min(100.0, bytes_per_s / (speed / 8.0) * 100.0))
+            for key, (speed, rd_a, wr_a, tot_a, ts_a) in a.items():
+                if key not in b or not speed:
+                    continue
+                _, rd_b, wr_b, tot_b, ts_b = b[key]
+                secs = (ts_b - ts_a) if (ts_a and ts_b) else wall
+                if not secs or secs <= 0:
+                    continue  # counters not refreshed between samples
+                if None not in (rd_a, rd_b, wr_a, wr_b):
+                    moved = max(rd_b - rd_a, wr_b - wr_a)      # busier direction
+                elif None not in (tot_a, tot_b):
+                    moved = tot_b - tot_a
+                else:
+                    continue
+                if moved < 0:
+                    continue  # counter reset
+                link_bytes_per_s = speed * 1_000_000 / 8.0
+                utils.append(min(100.0, (moved / secs) / link_bytes_per_s * 100.0))
             if utils:
                 metrics["nic_util_pct"] = round(max(utils), 1)
         except Exception as e:
@@ -141,32 +177,30 @@ class NetAppMetricsCollector(BaseCollector):
                 agg_used = block.get("used") or space.get("used", 0)
                 total += agg_size or 0
                 used += agg_used or 0
-
-                # Data reduction from efficiency stats
-                efficiency = space.get("efficiency", {})
-                if not efficiency:
-                    efficiency = space.get("efficiency_without_snapshots", {})
             metrics["capacity_total"] = total
             metrics["capacity_used"] = used
             metrics["capacity_used_pct"] = round(used / total * 100, 2) if total else 0
 
-        # Data reduction — from aggregate efficiency ratios
+        # Data reduction — aggregate storage efficiency WITHOUT snapshots and
+        # clones (dedupe + compression + compaction of the active file system).
+        # `space.efficiency.ratio` includes snapshot/FlexClone "savings" and showed
+        # 14-28:1. Combine aggregates by logical used, i.e. sum(logical) /
+        # sum(logical / ratio) = total logical / total physical — not an unweighted
+        # mean of per-aggregate ratios. Left unset (NULL) when ONTAP doesn't report it.
         if aggs:
-            ratios = []
+            logical = physical = 0.0
             for agg in aggs:
-                space = agg.get("space", {})
-                # Try multiple locations for the ratio
-                ratio = (
-                    space.get("efficiency", {}).get("ratio")
-                    or space.get("efficiency_without_snapshots", {}).get("ratio")
-                )
-                if ratio:
-                    try:
-                        ratios.append(float(ratio))
-                    except (ValueError, TypeError):
-                        pass
-            if ratios:
-                metrics["data_reduction"] = round(sum(ratios) / len(ratios), 2)
+                eff = (agg.get("space", {}) or {}).get("efficiency_without_snapshots", {}) or {}
+                try:
+                    ratio = float(eff.get("ratio") or 0)
+                    lu = float(eff.get("logical_used") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if ratio > 0 and lu > 0:
+                    logical += lu
+                    physical += lu / ratio
+            if physical > 0:
+                metrics["data_reduction"] = round(logical / physical, 2)
 
         # Nodes — state, controller FRUs (temp/fans/PSUs) and uptime in one call.
         # /api/cluster/nodes returns only name/uuid unless `fields` is given (the
@@ -218,6 +252,9 @@ class NetAppMetricsCollector(BaseCollector):
             fc_ports=self.client.get("network/fc/ports", params={
                 "fields": "name,node.name,state,speed,enabled,physical_protocol", "max_records": "5000"}),
         )
+        if metrics.get("cluster_uuid") and isinstance(metrics["hardware"], dict):
+            metrics["hardware"]["cluster"] = {"uuid": metrics["cluster_uuid"],
+                                              "name": metrics.get("cluster_name")}
 
         return metrics
 
@@ -264,7 +301,7 @@ class NetAppMetricsCollector(BaseCollector):
                             data.get("controller_load"),
                             data.get("capacity_total", 0), data.get("capacity_used", 0),
                             data.get("capacity_used_pct", 0),
-                            data.get("data_reduction", 1),
+                            data.get("data_reduction"),
                             data.get("array_status", "unknown"),
                             data.get("controller_status", "unknown"),
                             data.get("uptime_seconds"), data.get("uptime_str"),
@@ -293,7 +330,7 @@ class NetAppMetricsCollector(BaseCollector):
                             data.get("controller_load"),
                             data.get("capacity_total", 0), data.get("capacity_used", 0),
                             data.get("capacity_used_pct", 0),
-                            data.get("data_reduction", 1),
+                            data.get("data_reduction"),
                             data.get("array_status", "unknown"),
                             data.get("controller_status", "unknown"),
                             data.get("uptime_seconds"), data.get("uptime_str"),
@@ -317,7 +354,7 @@ class NetAppMetricsCollector(BaseCollector):
                         data.get("read_bandwidth", 0), data.get("write_bandwidth", 0),
                         data.get("controller_load"), data.get("nic_util_pct"),
                         data.get("capacity_total", 0), data.get("capacity_used", 0),
-                        data.get("capacity_used_pct", 0), data.get("data_reduction", 1),
+                        data.get("capacity_used_pct", 0), data.get("data_reduction"),
                     ),
                 )
 

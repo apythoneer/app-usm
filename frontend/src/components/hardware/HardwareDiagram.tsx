@@ -4,6 +4,7 @@ import ErrorState from '@/components/common/ErrorState'
 import { arraysApi } from '@/api/arrays'
 import type { HardwareComponent, HardwareGroup, HardwareInventory, HwStatus } from '@/api/types'
 import { formatBytes } from '@/utils/formatters'
+import { parseUtc } from '@/utils/time'
 
 // Wireframe of an array's physical hardware: one card per enclosure (chassis,
 // controller/node, shelf, cage, drive box, DAE…) with every drive bay, port,
@@ -269,7 +270,7 @@ export default function HardwareDiagram({ arrayName }: { arrayName: string }) {
     return <p className="text-gray-500 text-sm py-6 text-center">This array reported no hardware components.</p>
   }
 
-  const asOf = data.collected_at ? new Date(data.collected_at) : null
+  const asOf = parseUtc(data.collected_at)   // stored UTC; shown in local time
 
   return (
     <div className="space-y-3">

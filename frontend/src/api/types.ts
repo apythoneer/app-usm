@@ -18,7 +18,13 @@ export interface ArraySummary {
   health_reason?: string       // short why, for the status tooltip
   array_status?: string        // raw vendor string (fallback/reference)
   collected_at?: string
+  data_status?: DataStatus
 }
+
+// Fleet-scope freshness of an array's metrics (backend services/fleet_scope.py):
+// reporting = counted in fleet totals; stale = last collected longer ago than the
+// freshness window (listed, not counted); never = enabled but never collected.
+export type DataStatus = 'reporting' | 'stale' | 'never'
 
 export interface ArrayMetrics extends ArraySummary {
   firmware_version?: string
@@ -54,6 +60,7 @@ export interface ArrayTableRow {
   total_volumes: number
   total_hosts: number
   collected_at?: string
+  data_status?: DataStatus
 }
 
 // ── Hardware inventory (array wireframe) ─────────────────────────────────────
@@ -87,15 +94,26 @@ export interface HardwareInventory {
 }
 
 export interface FleetStats {
-  total_arrays: number
-  total_capacity_tb?: number
-  total_used_tb?: number
-  avg_utilization_pct?: number
+  total_arrays: number              // enabled, de-duplicated identities (incl. stale / never collected)
+  reporting_arrays?: number         // counted in capacity / performance totals
+  stale_arrays?: number
+  never_collected_arrays?: number
+  duplicate_identities?: number
+  stale_array_names?: string[]
+  never_collected_array_names?: string[]
+  freshness_hours?: number
+  total_capacity_tb?: number        // TiB
+  total_used_tb?: number            // TiB
+  utilization_pct?: number | null   // used / usable (capacity-weighted)
+  avg_utilization_pct?: number | null // same value, kept for older clients
   total_iops?: number
-  avg_read_latency_us?: number
-  avg_write_latency_us?: number
-  avg_data_reduction?: number
+  avg_read_latency_us?: number | null
+  avg_write_latency_us?: number | null
+  avg_data_reduction?: number | null
   active_alerts: number
+  critical_alerts?: number
+  warning_alerts?: number
+  info_alerts?: number
   total_volumes: number
   total_hosts: number
 }
@@ -281,7 +299,11 @@ export interface CloudBucket extends CapacityBucket { cloud: string }
 export interface VendorCloudBucket extends CapacityBucket { vendor: string; cloud: string }
 
 export interface CapacityBreakdown {
-  fleet: CapacityBucket
+  fleet: CapacityBucket & {
+    stale_arrays?: number            // left out of the totals (older than freshness_hours)
+    never_collected_arrays?: number
+    freshness_hours?: number
+  }
   by_vendor: VendorBucket[]
   by_cloud: CloudBucket[]
   by_vendor_cloud: VendorCloudBucket[]
@@ -460,6 +482,8 @@ export interface TopVolumeGrowersResponse {
 // Fleet dashboard — one row per array with derived CSP/DC/technology.
 export interface FleetArray {
   name: string
+  status?: DataStatus              // only 'reporting' rows count toward capacity KPIs
+  collected_at?: string | null
   vendor: string
   group: string | null
   csp: string
