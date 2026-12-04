@@ -22,6 +22,41 @@ settings = get_settings()
 SCHEMA = settings.db_schema
 
 
+def compress_ratio(value) -> float:
+    """ZFSSA reports compressratio in hundredths (100 = 1.00x, 722 = 7.22x); the
+    volumes page showed the raw number ("722:1")."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return round(v / 100.0, 2) if v > 0 else 1.0
+
+
+def lun_to_volume(lun: dict, proj_name: str, array_name: str) -> dict:
+    vol_name = f"{proj_name}/{lun.get('name', '')}"
+    return {
+        "array_name": array_name,
+        "vendor": "oracle",
+        "volume_name": vol_name,
+        "size": lun.get("volsize", 0),
+        "used": lun.get("space_data", 0) or lun.get("logicalused", 0),
+        "data_reduction": compress_ratio(lun["compressratio"]) if lun.get("compressratio") else 1.0,
+        "serial": lun.get("lunguid", ""),
+    }
+
+
+def filesystem_to_volume(fsd: dict, proj_name: str, array_name: str) -> dict:
+    vol_name = f"{proj_name}/{fsd.get('name', '')}"
+    return {
+        "array_name": array_name,
+        "vendor": "oracle",
+        "volume_name": vol_name,
+        "size": fsd.get("quota", 0) or fsd.get("space_total", 0),
+        "used": fsd.get("space_data", 0),
+        "data_reduction": compress_ratio(fsd.get("compressratio")),
+    }
+
+
 @CollectorRegistry.register("oracle", "volumes")
 class OracleVolumesCollector(BaseCollector):
     VENDOR = "oracle"
@@ -63,6 +98,11 @@ class OracleVolumesCollector(BaseCollector):
         logger.debug(f"[{self.array_name}] {len(pool_items)} pools found, "
                      f"first item keys: {sorted(pool_items[0].keys()) if pool_items else []}")
 
+        # `complete` = every pool/project/LUN/filesystem listing answered. Such a
+        # set is the head's whole inventory, even when it is smaller than last time
+        # (a failback hands pools back to the partner) or empty (all pools exported).
+        complete = True
+        online = 0
         for pool_entry in pool_items:
             p = self._extract(pool_entry, "pool")
             pool_name = p.get("name", "")
@@ -71,12 +111,17 @@ class OracleVolumesCollector(BaseCollector):
                 logger.debug(f"[{self.array_name}] Skipping pool with no name: {list(pool_entry.keys())}")
                 continue
             if pool_status != "online":
+                # Exported = imported on the cluster partner, which reports it.
                 logger.debug(f"[{self.array_name}] Skipping pool '{pool_name}' (status={pool_status})")
                 continue
+            online += 1
 
             # Get projects in this pool
             projects_resp = self.client.get(f"storage/v1/pools/{pool_name}/projects")
-            if not projects_resp or not projects_resp.get("projects"):
+            if projects_resp is None:
+                complete = False
+                continue
+            if not projects_resp.get("projects"):
                 logger.debug(f"[{self.array_name}] No projects in pool '{pool_name}'")
                 continue
 
@@ -94,6 +139,8 @@ class OracleVolumesCollector(BaseCollector):
                 luns_resp = self.client.get(
                     f"storage/v1/pools/{pool_name}/projects/{proj_name}/luns"
                 )
+                if luns_resp is None:
+                    complete = False
                 if luns_resp and luns_resp.get("luns"):
                     lun_items = luns_resp["luns"]
                     logger.debug(f"[{self.array_name}] {pool_name}/{proj_name}: "
@@ -101,22 +148,15 @@ class OracleVolumesCollector(BaseCollector):
                                  f"first keys: {sorted(lun_items[0].keys()) if lun_items else []}")
                     for lun_entry in lun_items:
                         lun = self._extract(lun_entry, "lun")
-                        lun_name = lun.get("name", "")
-                        vol_name = f"{proj_name}/{lun_name}"
-                        data["volumes"][vol_name] = {
-                            "array_name": self.array_name,
-                            "vendor": "oracle",
-                            "volume_name": vol_name,
-                            "size": lun.get("volsize", 0),
-                            "used": lun.get("space_data", 0) or lun.get("logicalused", 0),
-                            "data_reduction": 1.0,
-                            "serial": lun.get("lunguid", ""),
-                        }
+                        vol = lun_to_volume(lun, proj_name, self.array_name)
+                        data["volumes"][vol["volume_name"]] = vol
 
                 # Get filesystems/shares in this project
                 fs_resp = self.client.get(
                     f"storage/v1/pools/{pool_name}/projects/{proj_name}/filesystems"
                 )
+                if fs_resp is None:
+                    complete = False
                 if fs_resp and fs_resp.get("filesystems"):
                     fs_items = fs_resp["filesystems"]
                     logger.debug(f"[{self.array_name}] {pool_name}/{proj_name}: "
@@ -124,22 +164,36 @@ class OracleVolumesCollector(BaseCollector):
                                  f"first keys: {sorted(fs_items[0].keys()) if fs_items else []}")
                     for fs_entry in fs_items:
                         fsd = self._extract(fs_entry, "filesystem")
-                        fs_name = fsd.get("name", "")
-                        vol_name = f"{proj_name}/{fs_name}"
-                        data["volumes"][vol_name] = {
-                            "array_name": self.array_name,
-                            "vendor": "oracle",
-                            "volume_name": vol_name,
-                            "size": fsd.get("quota", 0) or fsd.get("space_total", 0),
-                            "used": fsd.get("space_data", 0),
-                            "data_reduction": fsd.get("compressratio", 1.0),
-                        }
+                        vol = filesystem_to_volume(fsd, proj_name, self.array_name)
+                        data["volumes"][vol["volume_name"]] = vol
 
-        logger.info(f"[{self.array_name}] {len(data['volumes'])} volumes/shares collected")
+        data["complete"] = complete
+        data["standby"] = online == 0
+        logger.info(f"[{self.array_name}] {len(data['volumes'])} volumes/shares collected"
+                    + (" (standby: all pools served by the cluster peer)" if online == 0 else "")
+                    + ("" if complete else " (INCOMPLETE)"))
         return data
 
     def save(self, data: Dict[str, Any], result: CollectorResult) -> bool:
         volumes = data.get("volumes", {})
+
+        # A complete listing with no volumes is real (standby head, or online pools
+        # without shares): drop this head's rows, which the partner now reports.
+        if not volumes and data.get("complete") and "standby" in data:
+            try:
+                with get_fast_cursor() as cursor:
+                    cursor.execute(f"DELETE FROM {SCHEMA}.volumes_cache WHERE array_name=?",
+                                   (self.array_name,))
+                    n = cursor.rowcount or 0
+                if n:
+                    logger.info(f"[{self.array_name}] no volumes served by this head — "
+                                f"removed {n} rows now reported by the cluster peer")
+                result.records_saved = 0
+                return True
+            except Exception as e:
+                result.errors.append(str(e))
+                logger.error(f"[{self.array_name}] save failed: {e}")
+                return False
 
         # Guard: keep existing data when collection returned nothing
         if not volumes:
@@ -156,9 +210,13 @@ class OracleVolumesCollector(BaseCollector):
             ]
             with get_fast_cursor() as cursor:
                 # Partial-collection guard — preserve inventory on a collapsed set.
+                # Off for a complete listing: pools moving between the two heads
+                # (takeover/failback) legitimately shrink a head's set, which the
+                # guard used to freeze ("partial collect: 3 of ~7").
+                min_ratio = 0 if data.get("complete") else settings.collect_shrink_min_ratio
                 blocked, existing = would_shrink_below(
                     cursor, f"{SCHEMA}.volumes_cache", self.array_name,
-                    len(vol_params), settings.collect_shrink_min_ratio,
+                    len(vol_params), min_ratio,
                 )
                 if blocked:
                     logger.error(

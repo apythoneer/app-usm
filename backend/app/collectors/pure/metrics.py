@@ -55,8 +55,10 @@ class PureMetricsCollector(BaseCollector):
             metrics["write_iops"] = perf.get("writes_per_sec", 0)
             metrics["read_latency_us"] = perf.get("usec_per_read_op", 0)
             metrics["write_latency_us"] = perf.get("usec_per_write_op", 0)
-            metrics["read_bandwidth"] = perf.get("input_per_sec", 0)
-            metrics["write_bandwidth"] = perf.get("output_per_sec", 0)
+            # v1 monitor: input_per_sec = bytes WRITTEN to the array (host -> array),
+            # output_per_sec = bytes READ from it. They were swapped before 2026-12.
+            metrics["read_bandwidth"] = perf.get("output_per_sec", 0)
+            metrics["write_bandwidth"] = perf.get("input_per_sec", 0)
             # Load/pressure indicator (Pure v1 REST has no controller CPU%).
             metrics["queue_depth"] = perf.get("queue_depth", 0)
 

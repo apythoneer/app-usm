@@ -22,6 +22,68 @@ settings = get_settings()
 SCHEMA = settings.db_schema
 
 
+def pool_records(pools_list) -> list:
+    """storage/v1/pools entries, flat or nested under 'pool'."""
+    out = []
+    for e in (pools_list or {}).get("pools") or []:
+        if isinstance(e, dict):
+            out.append(e["pool"] if isinstance(e.get("pool"), dict) else e)
+    return out
+
+
+def pool_capacity(pools_list, details: Dict[str, Any]) -> Dict[str, Any]:
+    """Capacity of the pools THIS head serves.
+
+    Each pool of a ZFSSA cluster is imported ('online') on exactly one head at a time
+    and listed as 'exported' on the other, so counting online pools gives one
+    accounting per cluster (a takeover moves the pool's capacity to the surviving
+    head). Returns:
+      {}                      the pool list or an online pool's detail didn't come
+                              back: capacity unknown this cycle (save keeps last-known)
+      capacity_* + standby    no pool is online here: the partner serves them all,
+                              so this head reports 0 and is flagged standby (it used
+                              to keep its last 437-547 TB forever, double-counting
+                              the partner)
+      capacity_*              the online pools' usage
+    """
+    pools = pool_records(pools_list)
+    if not pools:
+        return {}
+    online = [p for p in pools if p.get("status") == "online"]
+    if not online:
+        peers = sorted({p.get("peer") or p.get("owner") or "" for p in pools} - {""})
+        names = ", ".join(sorted(p.get("name") or "?" for p in pools))
+        return {
+            "capacity_total": 0, "capacity_used": 0,
+            "capacity_used_pct": None, "data_reduction": None,
+            "standby": True,
+            "standby_detail": (f"standby: pools {names} served by "
+                               f"{', '.join(peers) or 'the cluster peer'}")[:250],
+        }
+    total = used = 0
+    comp, n = 0.0, 0
+    for p in online:
+        d = (details.get(p.get("name")) or {}).get("pool")
+        if not isinstance(d, dict):
+            return {}   # partial: don't under-report
+        usage = d.get("usage") or {}
+        total += usage.get("total", 0) or 0
+        used += usage.get("used", 0) or 0
+        c = usage.get("compression")
+        if c:
+            comp += c
+            n += 1
+    if not total:
+        return {}
+    out = {
+        "capacity_total": total, "capacity_used": used,
+        "capacity_used_pct": round(used / total * 100, 2),
+    }
+    if n:
+        out["data_reduction"] = round(comp / n, 2)
+    return out
+
+
 @CollectorRegistry.register("oracle", "metrics")
 class OracleMetricsCollector(BaseCollector):
     VENDOR = "oracle"
@@ -58,33 +120,11 @@ class OracleMetricsCollector(BaseCollector):
 
         # Storage pools — list first, then get each pool's detail for usage
         pools_list = self.client.get("storage/v1/pools")
-        if pools_list and pools_list.get("pools"):
-            total = 0
-            used = 0
-            compression = 0
-            pool_count = 0
-            for pool_summary in pools_list["pools"]:
-                pool_name = pool_summary.get("name", "")
-                # Skip exported/offline pools (owned by peer controller)
-                if pool_summary.get("status") != "online":
-                    continue
-                # Get pool detail with usage data
-                pool_detail = self.client.get(f"storage/v1/pools/{pool_name}")
-                if pool_detail and pool_detail.get("pool"):
-                    p = pool_detail["pool"]
-                    usage = p.get("usage", {})
-                    total += usage.get("total", 0)
-                    used += usage.get("used", 0)
-                    comp = usage.get("compression", 0)
-                    if comp:
-                        compression += comp
-                        pool_count += 1
-            if total:
-                metrics["capacity_total"] = total
-                metrics["capacity_used"] = used
-                metrics["capacity_used_pct"] = round(used / total * 100, 2)
-                if pool_count and compression:
-                    metrics["data_reduction"] = round(compression / pool_count, 2)
+        details = {}
+        for p in pool_records(pools_list):
+            if p.get("status") == "online" and p.get("name"):
+                details[p["name"]] = self.client.get(f"storage/v1/pools/{p['name']}")
+        metrics.update(pool_capacity(pools_list, details))
 
         # Hardware health — active problems (the appliance's fault-management
         # engine; problems clear on repair), faulted chassis, cluster takeover
@@ -100,6 +140,12 @@ class OracleMetricsCollector(BaseCollector):
         metrics["health_state"] = state
         metrics["health_detail"] = detail
         metrics["array_status"] = metrics["controller_status"] = state or "unknown"
+        if metrics.get("standby"):
+            # Clustered head whose pools are all served by its partner: no capacity
+            # of its own (the partner reports it). Flag it instead of a fault.
+            metrics["controller_status"] = "standby"
+            metrics["health_detail"] = "; ".join(
+                x for x in (metrics.get("standby_detail"), detail) if x)
 
         # Hardware inventory for the wireframe: each chassis' detail (head: CPUs,
         # DIMMs, PSUs, fans, PCIe slots, system disks; shelves: disks, PSUs, fans,

@@ -24,6 +24,70 @@ SCHEMA = settings.db_schema
 POOL_CAP_UNIT = 1024 * 1024  # MB → bytes
 
 
+def _ratio_from_rate(rate) -> float:
+    """VSP reduction *rates* are the percent of capacity saved (50 = half saved),
+    i.e. a 100 / (100 - rate) : 1 ratio."""
+    try:
+        r = float(rate)
+    except (TypeError, ValueError):
+        return 0.0
+    return 100.0 / (100.0 - r) if 0 < r < 100 else 0.0
+
+
+def pool_capacity(pools) -> Dict[str, Any]:
+    """Fleet capacity from the VSP pools list (capacities in MB).
+
+    used = totalPoolCapacity - availableVolumeCapacity. The old
+    total x usedCapacityRate / 100 used an INTEGER percent, so it was off by up to
+    0.5 % of the pool (about 4 TB on an 800 TB F900 pool).
+
+    Data reduction = logical used / physical used. On FMD (accelerated compression)
+    pools the pool capacity is the expanded logical size and totalPhysicalCapacity /
+    availablePhysicalVolumeCapacity are the flash behind it. dataReductionRate (the
+    old source) is the software-dedupe rate and is 0 on these pools, so the ratio was
+    always 1.0. Probe HVDNP5409 2026-12-03: logical used 361,118,352 MB over physical
+    used 179,604,306 MB = 2.01:1, matching its compressionRate of 50 %.
+    """
+    total_mb = used_mb = 0
+    log_used_mb = phys_used_mb = 0
+    rate_ratios = []
+    for pool in pools or []:
+        total = pool.get("totalPoolCapacity")
+        if not isinstance(total, (int, float)) or total <= 0:
+            continue
+        avail = pool.get("availableVolumeCapacity")
+        if isinstance(avail, (int, float)) and 0 <= avail <= total:
+            used = total - avail
+        else:
+            used = total * float(pool.get("usedCapacityRate") or 0) / 100.0
+        total_mb += total
+        used_mb += used
+        p_total = pool.get("totalPhysicalCapacity")
+        p_avail = pool.get("availablePhysicalVolumeCapacity")
+        if (isinstance(p_total, (int, float)) and isinstance(p_avail, (int, float))
+                and 0 <= p_avail < p_total and used > 0):
+            log_used_mb += used
+            phys_used_mb += p_total - p_avail
+        else:
+            r = (_ratio_from_rate(pool.get("dataReductionRate"))
+                 or _ratio_from_rate(pool.get("dataReductionAccelerateCompRate"))
+                 or _ratio_from_rate(pool.get("compressionRate")))
+            if r:
+                rate_ratios.append(r)
+    if not total_mb:
+        return {}
+    out: Dict[str, Any] = {
+        "capacity_total": int(total_mb * POOL_CAP_UNIT),
+        "capacity_used": int(used_mb * POOL_CAP_UNIT),
+        "capacity_used_pct": round(used_mb / total_mb * 100, 2),
+    }
+    if phys_used_mb > 0:
+        out["data_reduction"] = round(max(log_used_mb / phys_used_mb, 1.0), 2)
+    elif rate_ratios:
+        out["data_reduction"] = round(sum(rate_ratios) / len(rate_ratios), 2)
+    return out
+
+
 @CollectorRegistry.register("hitachi", "metrics")
 class HitachiMetricsCollector(BaseCollector):
     VENDOR = "hitachi"
@@ -78,34 +142,9 @@ class HitachiMetricsCollector(BaseCollector):
         # Pool capacity — aggregate all pools
         pools_resp = self.client.get("pools", timeout=30)
         if pools_resp and pools_resp.get("data"):
-            total_capacity = 0
-            total_used = 0
-            total_reduction_sum = 0
-            pool_count = 0
-
-            for pool in pools_resp["data"]:
-                # totalPoolCapacity is in MB
-                pool_total_mb = pool.get("totalPoolCapacity", 0)
-                pool_total_bytes = pool_total_mb * POOL_CAP_UNIT
-
-                used_pct = pool.get("usedCapacityRate", 0)
-                pool_used_bytes = int(pool_total_bytes * used_pct / 100)
-
-                total_capacity += pool_total_bytes
-                total_used += pool_used_bytes
-
-                # Data reduction
-                reduction = pool.get("dataReductionRate", 0)
-                if reduction and reduction > 0:
-                    total_reduction_sum += reduction
-                    pool_count += 1
-
-            if total_capacity:
-                metrics["capacity_total"] = total_capacity
-                metrics["capacity_used"] = total_used
-                metrics["capacity_used_pct"] = round(total_used / total_capacity * 100, 2)
-                if pool_count and total_reduction_sum:
-                    metrics["data_reduction"] = round(total_reduction_sum / pool_count, 2)
+            cap = pool_capacity(pools_resp["data"])
+            if cap:
+                metrics.update(cap)
 
         return metrics
 

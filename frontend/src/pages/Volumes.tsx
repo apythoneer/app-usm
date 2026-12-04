@@ -39,6 +39,12 @@ function SortHeader({ label, field, sortBy, sortDir, onSort, align = 'left' }: {
   )
 }
 
+// `snapshots` is the space the volume's snapshots use, in bytes (not a count).
+// Null = the vendor doesn't report it.
+function formatSnapSpace(bytes?: number | null): string {
+  return bytes == null ? '—' : formatBytes(bytes)
+}
+
 // ── Volume detail modal ───────────────────────────────────────────────────────
 
 function VolumeModal({ volume, onClose }: { volume: Volume; onClose: () => void }) {
@@ -122,7 +128,7 @@ function VolumeModal({ volume, onClose }: { volume: Volume; onClose: () => void 
               <dt className="text-gray-500">Used</dt><dd className="text-gray-200">{formatBytes(volume.used_bytes)}</dd>
               <dt className="text-gray-500">Data Reduction</dt><dd className="text-gray-200">{formatReduction(volume.data_reduction)}</dd>
               <dt className="text-gray-500">Total Reduction</dt><dd className="text-gray-200">{formatReduction(volume.total_reduction)}</dd>
-              <dt className="text-gray-500">Snapshots</dt><dd className="text-gray-200">{volume.snapshots ?? 0}</dd>
+              <dt className="text-gray-500">Snapshot Space</dt><dd className="text-gray-200">{formatSnapSpace(volume.snapshots)}</dd>
               <dt className="text-gray-500">Serial</dt><dd className="text-gray-200 font-mono text-xs">{volume.serial || '—'}</dd>
               <dt className="text-gray-500">Created</dt><dd className="text-gray-200">{volume.created || '—'}</dd>
               <dt className="text-gray-500">Updated</dt><dd className="text-gray-200">{volume.last_updated || '—'}</dd>
@@ -332,7 +338,7 @@ export default function Volumes() {
                   <SortHeader label="Size" field="size" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
                   <SortHeader label="Used" field="used" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
                   <SortHeader label="Reduction" field="data_reduction" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
-                  <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">Snaps</th>
+                  <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide" title="Space used by this volume's snapshots">Snap Space</th>
                   <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Hosts</th>
                   <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Notes</th>
                 </tr>
@@ -357,7 +363,7 @@ export default function Volumes() {
                     <td className="px-4 py-2 text-right text-gray-300">{formatBytes(v.size_bytes)}</td>
                     <td className="px-4 py-2 text-right text-gray-300">{formatBytes(v.used_bytes)}</td>
                     <td className="px-4 py-2 text-right text-gray-300">{formatReduction(v.data_reduction)}</td>
-                    <td className="px-4 py-2 text-right text-gray-400">{v.snapshots ?? 0}</td>
+                    <td className="px-4 py-2 text-right text-gray-400">{formatSnapSpace(v.snapshots)}</td>
                     <td className="px-4 py-2 text-xs text-gray-500 max-w-[180px] truncate">
                       {(v.hosts ?? []).slice(0, 3).join(', ') || '—'}
                       {(v.hosts ?? []).length > 3 && ` +${(v.hosts ?? []).length - 3}`}

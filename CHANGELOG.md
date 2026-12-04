@@ -318,6 +318,29 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `cvlt_backupjobsummary` INSERT must upsert on `job_id`; flagged for PJ.)
 
 ### Fixed
+- **Collector data correctness: Hitachi, Oracle ZFSSA, Pure, HPE** (PR pending).
+  - Hitachi: LDEVs are paged (`headLdevId` + `count`, `ldevOption=defined`) and empty slots
+    (`NOT DEFINED`) are always dropped. The old unfiltered fallback stored ~7,800 zero-size
+    phantom volumes per VSP (38,692 rows) and never saw LDEVs above ID 8191 (HVDNP5409: 3,587
+    real LDEVs up to ID 65279). A run that pages to the end replaces the inventory even when it
+    is smaller; an incomplete run keeps the stored rows. DP volumes report used space from
+    `numOfUsedBlock` instead of 100 % used. Pool used = total − available (the integer
+    `usedCapacityRate` was off by up to 0.5 %, ~8 TB on HVDNP5409); data reduction = logical
+    used / physical used (2.01:1 on HVDNP5409, was always 1.0).
+  - Oracle ZFSSA: a head whose pools are all served by its cluster partner records 0 capacity,
+    flagged `controller_status='standby'`, instead of keeping its last 437–547 TB (which double
+    counted the partner), and drops its volume rows. A complete listing passes the shrink guard,
+    so a takeover/failback no longer freezes the old volume set. A pool detail that fails leaves
+    capacity unknown (kept) rather than under-reported. `compressratio` is in hundredths: 722 is
+    now 7.22x, not "722:1".
+  - Pure: read and write bandwidth were swapped (v1 `input_per_sec` is bytes written).
+  - HPE: system volumes (`.srdata`, `.mgmtdata`, `.shared.*`, `policies.system`) are no longer
+    inventory; `snapshots` (snapshot space, bytes) and `created` are stored.
+  - Volumes page: the `snapshots` column is snapshot space, shown as bytes ("Snap Space"); "—"
+    when a vendor doesn't report it.
+  - One-off scripts, dry run by default: `backend/scripts/cleanup_hitachi_phantom_ldevs.py`
+    (`--history` also cleans `volumes_history`) and `backend/scripts/backfill_oracle_compressratio.py`.
+  - CI runs every `backend/tests/test_*.py`.
 - **Volume saves retry on database deadlocks.** Collectors save many arrays' volumes in
   parallel, and SQL Server picks deadlock victims ("rerun the transaction"). On 2026-12-01 the
   AKS collector lost 11 of its 12 3PAR volume saves this way. A volume save that deadlocks is

@@ -25,6 +25,81 @@ SCHEMA = settings.db_schema
 LDEV_BLOCK_SIZE = 512
 
 
+# LDEV paging. `ldevOption=defined` with one huge count (8192) times out on the F900s
+# (>180 s, probe 2026-12-03), and the old fallback -- an UNFILTERED count=8192 query --
+# returned LDEV slots 0-8191 whether defined or not: ~7,800 phantom zero-size volumes
+# per array, while defined LDEVs above ID 8191 were never seen. Page instead: each page
+# starts at headLdevId = last id + 1 (IDs are sparse, a 500-LDEV page spanned 0-20643);
+# a short page means the end. ~27 s per 500-LDEV page.
+LDEV_PAGE = 500
+LDEV_PAGE_TIMEOUT = 120
+LDEV_MAX_PAGES = 200          # 100,000 LDEVs; VSP F900 tops out at 65,280
+
+
+def is_defined_ldev(ldev: dict) -> bool:
+    """An LDEV slot that holds a volume. Unfiltered queries also return empty slots
+    (emulationType 'NOT DEFINED', no capacity) — never store those."""
+    emu = (ldev.get("emulationType") or "").strip().upper()
+    return bool(emu) and emu != "NOT DEFINED"
+
+
+def page_defined_ldevs(get, page: int = LDEV_PAGE, timeout: int = LDEV_PAGE_TIMEOUT,
+                       max_pages: int = LDEV_MAX_PAGES):
+    """Fetch every defined LDEV. `get(params, timeout)` returns the parsed JSON or None.
+
+    Returns (ldevs, complete, stopped_at). `complete` is True only when paging reached
+    the end (a short page) with every page answered; a failed page is retried once
+    with a smaller count, then paging stops and `complete` is False."""
+    ldevs = []
+    head = 0
+    for _ in range(max_pages):
+        count = page
+        resp = get({"headLdevId": head, "count": count, "ldevOption": "defined"}, timeout)
+        if resp is None:
+            count = max(page // 5, 1)
+            resp = get({"headLdevId": head, "count": count, "ldevOption": "defined"}, timeout)
+            if resp is None:
+                return ldevs, False, head
+        items = resp.get("data") or []
+        ldevs.extend(x for x in items if is_defined_ldev(x))
+        ids = [x.get("ldevId") for x in items if isinstance(x.get("ldevId"), int)]
+        if len(items) < count or not ids:
+            return ldevs, True, head
+        head = max(ids) + 1
+    return ldevs, False, head
+
+
+def ldev_to_volume(ldev: dict, array_name: str) -> dict:
+    """One defined LDEV -> a volumes_cache row."""
+    ldev_id = ldev.get("ldevId", 0)
+    label = ldev.get("label", "")
+    # LDEV ID prefix keeps names unique (labels repeat across host groups)
+    vol_name = f"LDEV:{ldev_id:05d}" + (f" ({label})" if label else "")
+    size_bytes = int(ldev.get("blockCapacity") or 0) * LDEV_BLOCK_SIZE
+    # DP (thin) volumes report the pages actually allocated; anything else (pool
+    # volumes, thick LDEVs) is fully allocated. Pages are 42 MB, so a nearly full DP
+    # volume can report slightly more than its size: cap at size.
+    if ldev.get("numOfUsedBlock") is not None:
+        used_bytes = min(int(ldev["numOfUsedBlock"]) * LDEV_BLOCK_SIZE, size_bytes)
+    else:
+        used_bytes = size_bytes
+    hosts = []
+    for port_info in ldev.get("ports") or []:
+        hg_name = port_info.get("hostGroupName", "")
+        if hg_name and hg_name not in hosts:
+            hosts.append(hg_name)
+    return {
+        "array_name": array_name,
+        "vendor": "hitachi",
+        "volume_name": vol_name,
+        "size": size_bytes,
+        "used": used_bytes,
+        "data_reduction": 1.0,
+        "serial": f"{ldev_id:05d}",
+        "hosts": hosts,
+    }
+
+
 @CollectorRegistry.register("hitachi", "volumes")
 class HitachiVolumesCollector(BaseCollector):
     VENDOR = "hitachi"
@@ -46,74 +121,37 @@ class HitachiVolumesCollector(BaseCollector):
     def collect(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {"volumes": {}, "hosts": {}}
 
-        # Get LDEVs (volumes) — try single request first (works for arrays < 4000 LDEVs)
-        # Fall back to getting ALL ldevs without filter for very large arrays
-        all_ldevs = []
-        resp = self.client.get("ldevs", params={"count": 8192, "ldevOption": "defined"}, timeout=180)
-        if resp and resp.get("data"):
-            all_ldevs = resp["data"]
-            logger.info(f"[{self.array_name}] Got {len(all_ldevs)} defined LDEVs in single request")
-        else:
-            # Single request failed/timed out — try without ldevOption filter with smaller count
-            logger.info(f"[{self.array_name}] Defined LDEV query failed, trying unfiltered...")
-            resp = self.client.get("ldevs", params={"count": 8192}, timeout=180)
-            if resp and resp.get("data"):
-                all_ldevs = resp["data"]
-                logger.info(f"[{self.array_name}] Got {len(all_ldevs)} total LDEVs (unfiltered)")
+        def _get(params, timeout):
+            return self.client.get("ldevs", params=params, timeout=timeout)
 
-        if all_ldevs:
-            for ldev in all_ldevs:
-                ldev_id = ldev.get("ldevId", 0)
-                label = ldev.get("label", "")
-                # Use LDEV ID as prefix to guarantee uniqueness
-                # Labels can duplicate across host groups
-                vol_name = f"LDEV:{ldev_id:05d}" + (f" ({label})" if label else "")
+        all_ldevs, complete, stopped_at = page_defined_ldevs(_get)
+        data["complete"] = complete
+        if not complete:
+            data["incomplete_reason"] = (
+                f"LDEV paging stopped at headLdevId={stopped_at} after {len(all_ldevs)} LDEVs"
+            )
+        logger.info(f"[{self.array_name}] {len(all_ldevs)} defined LDEVs "
+                    f"({'complete' if complete else 'INCOMPLETE'})")
 
-                # Size: blockCapacity is in blocks of 512 bytes
-                size_bytes = ldev.get("blockCapacity", 0) * LDEV_BLOCK_SIZE
-                # byteFormatCapacity is human-readable like "2.79 TB"
-                byte_fmt = ldev.get("byteFormatCapacity", "")
-
-                # Status
-                status = ldev.get("status", "")
-
-                # Pool association
-                pool_id = ldev.get("composingPoolId")
-
-                # Ports/host mapping from LDEV ports array
-                ports = ldev.get("ports", [])
-                host_names = []
-                for port_info in ports:
-                    hg_name = port_info.get("hostGroupName", "")
-                    if hg_name and hg_name not in host_names:
-                        host_names.append(hg_name)
-
-                data["volumes"][vol_name] = {
-                    "array_name": self.array_name,
-                    "vendor": "hitachi",
-                    "volume_name": vol_name,
-                    "size": size_bytes,
-                    "used": size_bytes,  # VSP doesn't expose per-LDEV used; use allocated
-                    "data_reduction": 1.0,
-                    "serial": f"{ldev_id:05d}",
-                    "hosts": host_names,
-                }
-
-                # Build host entries from port mappings
-                for hg_name in host_names:
-                    if hg_name not in data["hosts"]:
-                        data["hosts"][hg_name] = {
-                            "array_name": self.array_name,
-                            "vendor": "hitachi",
-                            "host_name": hg_name,
-                            "wwn": "",
-                            "iqn": "",
-                            "nqn": "",
-                            "host_group": "",
-                            "volumes": [],
-                        }
-                    if vol_name not in data["hosts"][hg_name]["volumes"]:
-                        data["hosts"][hg_name]["volumes"].append(vol_name)
+        for ldev in all_ldevs:
+            vol = ldev_to_volume(ldev, self.array_name)
+            vol_name = vol["volume_name"]
+            data["volumes"][vol_name] = vol
+            # Build host entries from port mappings
+            for hg_name in vol["hosts"]:
+                if hg_name not in data["hosts"]:
+                    data["hosts"][hg_name] = {
+                        "array_name": self.array_name,
+                        "vendor": "hitachi",
+                        "host_name": hg_name,
+                        "wwn": "",
+                        "iqn": "",
+                        "nqn": "",
+                        "host_group": "",
+                        "volumes": [],
+                    }
+                if vol_name not in data["hosts"][hg_name]["volumes"]:
+                    data["hosts"][hg_name]["volumes"].append(vol_name)
 
         # Try to get host-groups for WWN info (needs session auth, may timeout)
         try:
@@ -151,6 +189,14 @@ class HitachiVolumesCollector(BaseCollector):
             logger.warning(f"[{self.array_name}] No volumes/hosts collected — keeping existing data")
             return True
 
+        # LDEVs come back in ID order, so a paging run that stopped early holds only the
+        # low IDs: a fragment. Never replace the inventory with one (keep existing rows).
+        if data.get("complete") is False:
+            reason = data.get("incomplete_reason") or "LDEV paging incomplete"
+            logger.error(f"[{self.array_name}] {reason} — keeping existing data")
+            result.errors.append(f"partial collect: {reason}")
+            return False
+
         try:
             # Batched delete-then-insert via fast_executemany. Hosts are
             # de-duplicated case-insensitively in memory (VSP host-group names
@@ -176,16 +222,22 @@ class HitachiVolumesCollector(BaseCollector):
                      json.dumps(h.get("volumes", [])))
                 )
 
-            min_ratio = settings.collect_shrink_min_ratio
+            # A run that paged to the end is the array's whole inventory, so the
+            # shrink guard is off for it: the first run after the phantom-LDEV fix
+            # replaces ~8,192 rows with the real few hundred/thousand and must go
+            # through. The guard still protects any caller that doesn't say `complete`.
+            min_ratio = 0 if data.get("complete") else settings.collect_shrink_min_ratio
             with get_fast_cursor() as cursor:
                 # Partial-collection guard: an LDEV query that times out
                 # mid-pagination returns a FRAGMENT, not empty, so the earlier
                 # "is it empty?" check passes and the DELETE below would wipe the
                 # real inventory. Refuse the replace if the incoming set collapses
                 # relative to what's stored, and preserve the existing rows.
+                # Phantom rows (size 0: empty LDEV slots stored before 2026-12) don't
+                # count as inventory to protect.
                 blocked, existing = would_shrink_below(
                     cursor, f"{SCHEMA}.volumes_cache", self.array_name,
-                    len(vol_params), min_ratio,
+                    len(vol_params), min_ratio, extra_where=" AND size > 0",
                 )
                 if blocked:
                     logger.error(
