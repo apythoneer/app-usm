@@ -30,7 +30,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
-- **Postgres gaps and slow queries** (dev and prod on `stormart01p`).
+- **Postgres gaps and slow queries** (#129; dev and prod on `stormart01p`).
   - Translator (`app/db/pg_compat.py`): `UPDATE/DELETE TOP (n)` become a `ctid … LIMIT n`
     subquery, so NetApp alerts auto-resolve again (15.7k were stuck open on dev) and the
     `volumes_history` retention delete works. `TRY_CAST` to a date/time or number gives NULL
