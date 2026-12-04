@@ -40,6 +40,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   the failure events sent per hourly run from 165 to 116. Resolution events are unchanged.
   Ships as a new `ghcr.io/apythoneer/cvlt-backup-summary` image; deploy with the manual
   `Deploy cvlt-backup-summary` workflow.
+- **Oracle and Dell alert occurrence counts.** New one-off script
+  `backend/scripts/cleanup_alert_occurrences.py` (dry run by default) repairs alert history
+  inflated by the old per-process alert ids: while several collectors shared one table, each
+  re-opened its own copy of an alert every poll and resolved the others', so one Oracle "phone
+  home service" problem showed ~77,000 occurrences and 317 copies. It keeps one row per alert
+  episode, deletes the resolved copies, and resets the counts (dev: Oracle 6,646 rows -> 604,
+  Dell 512 -> 12). Stable ids (#131) and one writer per table stopped new inflation.
 - **One active-alert count everywhere.** (#133) The Dashboard, the Alerts page, the array table, Fleet
   and the assistant now count an active alert once per array + event + component (the latest
   firing; repeats show in Occurrences). NetApp stores every firing as its own row, so one array
