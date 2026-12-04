@@ -57,6 +57,31 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     built with `CREATE INDEX CONCURRENTLY` in a background thread after startup.
   - The heavy analytics queries no longer auto-refresh every minute in the UI. Daily jobs get a
     10-minute misfire grace; `PG_POOL_MAX` defaults to 20 (the collector runs 16 threads).
+- **Fleet numbers count each array once and only when it is current.** One fleet definition
+  (`app/services/fleet_scope.py`) now feeds the Dashboard, Fleet, Capacity, Capacity Explorer,
+  `/arrays/fleet-stats`, the capacity export and daily stats.
+  - NetApp clusters reached under several names (cluster-mgmt plus each node) count once. The
+    collector records the ONTAP cluster UUID, and the fresh, inventory-backed name is kept.
+  - Arrays with no metrics in the last `FLEET_FRESHNESS_HOURS` (default 24) are marked **stale** and
+    left out of capacity and performance totals. Never-collected arrays are listed as **Offline**,
+    and their page no longer returns 404. API rows carry `data_status`.
+  - Utilisation is used / usable everywhere. Averages skip arrays that report 0 for "no data".
+    The Dashboard alert card shows per-severity counts.
+  - NetApp data reduction comes from `efficiency_without_snapshots` (weighted by logical used).
+    NIC utilisation now reads link speed as Mb/s, and ports are keyed by node and name.
+  - Prod on 2026-12-04: 83 reporting + 10 stale + 4 never-collected arrays, with 6 duplicate
+    identities removed. Usable is 41,403 TiB (was 44,067), and utilisation is 44.2% on every page
+    (was 37.3% on the Dashboard and 43.8% on Capacity). Active alerts are 8,073 (was 15,519).
+  - Post-merge: `backend/scripts/backfill_daily_stats.py` (dry run by default) rebuilds past
+    `daily_stats` capacity rows the same way, so the trend has no step on the deploy date.
+- **Timestamps are UTC on the wire and in the UI.** Every JSON response emits ISO-8601 with `Z`
+  (legacy `Oct 22 2026  2:13PM` text included), and the UI parses them with one helper. Alert
+  times, Analytics axes and Hardware "as of" are no longer shifted by 6–7 hours.
+- **Binary units everywhere:** TiB/PiB in formatters, chart axes, tooltips and the capacity
+  export. Empty values show "—", and capacity changes keep their sign.
+- **Analytics:** Top-N ranks within the active filter, tooltips name their series, and the
+  snapshot uses the last complete bucket. **Capacity Explorer:** gaps are forward-filled for
+  at most 3 days, and the partial current day is left out.
 - **A Teams webhook saved in Settings now reaches the collector without a restart** (#126). It is
   read from `app_settings` at send time (60 s cache; an empty value disables Teams). The
   Notifications tab shows the masked current webhook, takes a new URL, can remove it, and
