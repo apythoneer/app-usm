@@ -398,7 +398,7 @@ def send_failure_events():
         from cvlt_backupjobsummary cb
 
         where cb.instance not in ('Kubernetes')
-
+        and start_time >= NOW() - INTERVAL '24 hours'        
         and not exists (
             select 1
             from stormart.cvlt_datadog_events d
