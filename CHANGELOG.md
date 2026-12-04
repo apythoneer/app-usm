@@ -12,7 +12,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Security
-- **Admin token for write actions** (PR_REF). Every `POST`/`PUT`/`PATCH`/`DELETE` under
+- **Admin token for write actions** (#126). Every `POST`/`PUT`/`PATCH`/`DELETE` under
   `/api/v1` now needs the admin token (`Authorization: Bearer …` or `X-ORBITS-Admin-Token`),
   checked by one router-level dependency (`app/core/auth.py`). Open by design: `POST /chat`,
   `/chat/stream`, `/chat/feedback` and the read-only `POST /hosts/storage-report`. Reads are
@@ -24,13 +24,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     keeps it in localStorage once it checks out, retries once, and shows
     **Admin unlocked / Lock** in the top bar. Write failures now show a message everywhere.
   - Setup: [docs/admin-token.md](docs/admin-token.md).
-- **Teams webhook no longer exposed.** `GET /api/v1/settings` returns only
+- **Teams webhook no longer exposed** (#126). `GET /api/v1/settings` returns only
   `teams_webhook_configured` and a masked `teams_webhook_hint` (host + last 4 characters)
   instead of the full URL with its `sig=`. The chat SQL allow-list drops `app_settings`, and a
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
-- **A Teams webhook saved in Settings now reaches the collector without a restart.** It is
+- **A Teams webhook saved in Settings now reaches the collector without a restart** (#126). It is
   read from `app_settings` at send time (60 s cache; an empty value disables Teams). The
   Notifications tab shows the masked current webhook, takes a new URL, can remove it, and
   disables **Send Test** while an unsaved URL is typed.
