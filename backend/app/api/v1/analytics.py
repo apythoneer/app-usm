@@ -1289,8 +1289,8 @@ def _fetch_fleet_overview() -> List[dict]:
                    ISNULL(al.cnt,0) AS alerts, ISNULL(v.cnt,0) AS vols, ISNULL(h.cnt,0) AS hosts
             FROM {SCHEMA}.managed_arrays ma WITH (NOLOCK)
             LEFT JOIN {SCHEMA}.metrics_current mc WITH (NOLOCK) ON mc.array_name = ma.array_name
-            LEFT JOIN (SELECT array_name, COUNT(*) cnt FROM {SCHEMA}.messages WITH (NOLOCK)
-                       WHERE resolved=0 AND suppressed=0 GROUP BY array_name) al ON al.array_name = ma.array_name
+            LEFT JOIN (SELECT array_name, COUNT(*) cnt FROM {fleet_scope.open_alert_groups_sql()} ag
+                       GROUP BY array_name) al ON al.array_name = ma.array_name
             LEFT JOIN (SELECT array_name, COUNT(*) cnt FROM {SCHEMA}.volumes_cache WITH (NOLOCK)
                        GROUP BY array_name) v ON v.array_name = ma.array_name
             LEFT JOIN (SELECT array_name, COUNT(*) cnt FROM {SCHEMA}.hosts_cache WITH (NOLOCK)

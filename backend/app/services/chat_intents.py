@@ -413,30 +413,40 @@ def _eosl(p: Params) -> Result:
 
 
 def _open_alerts(p: Params) -> Result:
-    where, args = ["resolved = 0", "suppressed = 0"], []
+    # Count open problems the way the Dashboard and Alerts page do: one per array +
+    # event + component (repeat firings collapsed), leaving out disabled arrays and
+    # duplicate identities of one cluster.
+    from app.services import fleet_scope
+    inner, inner_args = [], []
     if p.array:
-        where.append("array_name = ?"); args.append(p.array)
+        inner.append("m0.array_name = ?"); inner_args.append(p.array)
     if p.vendor:
-        where.append("vendor = ?"); args.append(p.vendor)
+        inner.append("m0.vendor = ?"); inner_args.append(p.vendor)
+    if not p.array:
+        excluded = sorted({n.lower() for n in fleet_scope.load_scope().excluded if n})
+        if excluded:
+            inner.append(f"LOWER(m0.array_name) NOT IN ({', '.join('?' * len(excluded))})")
+            inner_args.extend(excluded)
+    outer, outer_args = "", []
     for sev in ("critical", "warning", "info"):
         if _word(sev, p.text):
-            where.append("LOWER(severity) = ?"); args.append(sev)
+            outer, outer_args = " WHERE a.severity = ?", [sev]
             break
-    w = " AND ".join(where)
-    counts = _rows(f"SELECT LOWER(severity) AS severity, COUNT(*) AS n FROM {SCHEMA}.messages WITH (NOLOCK) "
-                   f"WHERE {w} GROUP BY LOWER(severity) ORDER BY COUNT(*) DESC", tuple(args))
+    counts = _rows(f"SELECT a.severity AS severity, COUNT(*) AS n "
+                   f"FROM {fleet_scope.open_alert_groups_sql(' AND '.join(inner))} a{outer} "
+                   f"GROUP BY a.severity ORDER BY COUNT(*) DESC", tuple(inner_args + outer_args))
     total = sum(int(c["n"]) for c in counts)
     where_txt = f" on {p.array}" if p.array else _scope(p)
     if not total:
         return Result(f"No open alerts{where_txt}.")
     n = p.n or 8
-    top = _rows(f"SELECT TOP {int(n)} LOWER(severity) AS severity, event, COUNT(*) AS n, "
-                f"COUNT(DISTINCT array_name) AS arrays, MAX(opened) AS latest "
-                f"FROM {SCHEMA}.messages WITH (NOLOCK) WHERE {w} "
-                f"GROUP BY LOWER(severity), event ORDER BY COUNT(*) DESC", tuple(args))
+    top = _rows(f"SELECT TOP {int(n)} a.severity AS severity, a.event AS event, COUNT(*) AS n, "
+                f"COUNT(DISTINCT a.array_name) AS arrays, MAX(a.opened) AS latest "
+                f"FROM {fleet_scope.open_alert_groups_sql(' AND '.join(inner))} a{outer} "
+                f"GROUP BY a.severity, a.event ORDER BY COUNT(*) DESC", tuple(inner_args + outer_args))
     by = ", ".join(f"{c['n']:,} {c['severity']}" for c in counts)
     lines = [f"{total:,} open alert{'s' if total != 1 else ''}{where_txt} ({by}). Most frequent:"]
-    lines += [f"• [{r['severity']}] {r['event']}: {r['n']:,}× on {r['arrays']} array"
+    lines += [f"• [{r['severity']}] {r['event']}: {r['n']:,} open on {r['arrays']} array"
               f"{'s' if r['arrays'] != 1 else ''} (latest {str(r['latest'])[:16]})" for r in top]
     return Result("\n".join(lines), total)
 

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { arraysApi } from '@/api/arrays'
 import type { FleetArray } from '@/api/types'
+import { fmtDateTime } from '@/utils/time'
 import { formatBytes } from '@/utils/formatters'
 
 const CSPS = ['AWS', 'Azure', 'GCP', 'On-Prem'] as const
@@ -390,8 +391,6 @@ export default function Fleet() {
                   <tr key={a.name} onClick={() => setDetail(a)} className="border-t border-gray-800 cursor-pointer hover:bg-gray-800/40">
                     <td className="px-2.5 py-1.5 font-medium text-white whitespace-nowrap">
                       {a.name}
-                      {a.status === 'stale' && <span className="ml-1.5 text-[10px] font-normal px-1 py-0.5 rounded border border-amber-500/30 text-amber-400" title="Last collected more than the freshness window ago — not counted in capacity totals">stale</span>}
-                      {a.status === 'never' && <span className="ml-1.5 text-[10px] font-normal px-1 py-0.5 rounded border border-gray-600 text-gray-400" title="Enabled, but never collected">never collected</span>}
                     </td>
                     <td className="px-2.5 py-1.5"><span className="text-[10px] font-semibold px-1.5 py-0.5 rounded text-white" style={{ background: CSP_COLOR[a.csp] }}>{a.csp}</span></td>
                     <td className="px-2.5 py-1.5 text-gray-400 whitespace-nowrap">{a.dc}</td>
@@ -438,6 +437,9 @@ export default function Fleet() {
             </div>
             <div className="mt-4 text-sm">
               {[
+                ['Data', detail.status === 'stale'
+                  ? `Stale — last collected ${fmtDateTime(detail.collected_at)}; not counted in capacity totals`
+                  : detail.status === 'never' ? 'Never collected' : 'Reporting'],
                 ['Technology', `${detail.tech}${detail.category ? ' · ' + detail.category : ''}`],
                 ['Usable capacity', fmtCap(detail.cap_total)],
                 ['Used capacity', `${fmtCap(detail.cap_used)} (${(detail.used_pct ?? 0).toFixed(1)}%)`],

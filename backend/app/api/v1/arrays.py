@@ -161,8 +161,8 @@ def _fetch_array_table() -> List[dict]:
             FROM {SCHEMA}.metrics_current mc WITH (NOLOCK)
             LEFT JOIN {SCHEMA}.managed_arrays ma WITH (NOLOCK)
                    ON ma.array_name = mc.array_name
-            LEFT JOIN (SELECT array_name, COUNT(*) cnt FROM {SCHEMA}.messages WITH (NOLOCK)
-                       WHERE resolved=0 AND suppressed=0 GROUP BY array_name) a
+            LEFT JOIN (SELECT array_name, COUNT(*) cnt FROM {fleet_scope.open_alert_groups_sql()} ag
+                       GROUP BY array_name) a
                    ON a.array_name = mc.array_name
             LEFT JOIN (SELECT array_name, COUNT(*) cnt FROM {SCHEMA}.volumes_cache WITH (NOLOCK)
                        GROUP BY array_name) v

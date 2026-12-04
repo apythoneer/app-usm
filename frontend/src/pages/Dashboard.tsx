@@ -163,18 +163,6 @@ function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
             <p className="text-gray-500 text-sm py-4 text-center">No data available</p>
           ) : tab === 'overview' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {data.data_status === 'never' && (
-                <p className="col-span-2 text-xs px-3 py-2 rounded-lg border border-gray-700 bg-gray-800/60 text-gray-400">
-                  Never collected — this array is enabled but no metrics have been received yet. Check its
-                  credentials and network reachability in Settings.
-                </p>
-              )}
-              {data.data_status === 'stale' && (
-                <p className="col-span-2 text-xs px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-400">
-                  Stale — last collected {fmtDateTime(data.collected_at)}. The figures below are the last known
-                  values and are not counted in fleet totals.
-                </p>
-              )}
               {/* Identity */}
               <div className="col-span-2 bg-gray-800 rounded-lg p-3">
                 <h4 className="text-xs text-gray-500 uppercase tracking-wide mb-2">Identity</h4>
@@ -183,6 +171,14 @@ function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
                   <dt className="text-gray-500">Vendor</dt><dd className="text-gray-200 capitalize">{data.vendor}</dd>
                   <dt className="text-gray-500">Model</dt><dd className="text-gray-200">{data.model || '—'}</dd>
                   <dt className="text-gray-500">Firmware</dt><dd className="text-gray-200">{data.firmware_version || '—'}</dd>
+                  <dt className="text-gray-500">Data</dt>
+                  <dd className={data.data_status === 'stale' ? 'text-amber-400 text-xs' : 'text-gray-200 text-xs'}>
+                    {data.data_status === 'stale'
+                      ? `Stale — last collected ${fmtDateTime(data.collected_at)}; figures are last known values, not counted in fleet totals`
+                      : data.data_status === 'never'
+                        ? 'Never collected — no metrics received yet; check credentials and reachability in Settings'
+                        : `Reporting — last collected ${fmtDateTime(data.collected_at)}`}
+                  </dd>
                   <dt className="text-gray-500">Status</dt>
                   <dd className="text-gray-200" title={data.health_reason || data.array_status || ''}>
                     {(() => { const sc = healthClasses(data.health); return (
@@ -288,29 +284,6 @@ function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
   )
 }
 
-// ── Freshness badge ───────────────────────────────────────────────────────────
-// Arrays whose last collection is older than the fleet freshness window are
-// listed but NOT counted in fleet totals; never-collected arrays have no data.
-function DataBadge({ status, collectedAt }: { status?: string; collectedAt?: string }) {
-  if (status === 'stale') {
-    return (
-      <span className="text-[10px] px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-400"
-            title={`Last collected ${fmtDateTime(collectedAt)} — left out of fleet totals until it reports again`}>
-        stale
-      </span>
-    )
-  }
-  if (status === 'never') {
-    return (
-      <span className="text-[10px] px-1.5 py-0.5 rounded border border-gray-600 bg-gray-800 text-gray-400"
-            title="Enabled, but no metrics have been collected for this array yet">
-        never collected
-      </span>
-    )
-  }
-  return null
-}
-
 // ── Array row ─────────────────────────────────────────────────────────────────
 
 function ArrayRow({ array, onDblClick }: { array: ArraySummary; onDblClick: () => void }) {
@@ -321,7 +294,6 @@ function ArrayRow({ array, onDblClick }: { array: ArraySummary; onDblClick: () =
         <div className="flex items-center gap-2">
           <span className={`w-2 h-2 rounded-full flex-shrink-0 ${sc.dot}`} />
           <span className="truncate max-w-xs font-mono text-xs">{array.array_name}</span>
-          <DataBadge status={array.data_status} collectedAt={array.collected_at} />
         </div>
       </td>
       <td className="px-4 py-2.5 text-sm"><VendorBadge vendor={array.vendor} /></td>
@@ -691,7 +663,6 @@ function ArraysTableModal({ onClose, onSelectArray }: {
                           <div className="flex items-center gap-2">
                             <span className={`w-2 h-2 rounded-full flex-shrink-0 ${sc.dot}`} />
                             <span className="font-mono text-xs text-white truncate max-w-[200px]">{r.array_name}</span>
-                            <DataBadge status={r.data_status} collectedAt={r.collected_at} />
                           </div>
                         </td>
                         <td className="px-3 py-2"><VendorBadge vendor={r.vendor} /></td>

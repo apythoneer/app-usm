@@ -262,6 +262,27 @@ def load_scope(max_age: float = _TTL) -> FleetScope:
 
 # ── aggregates ────────────────────────────────────────────────────────────────
 
+# One "active alert" = one open problem: the latest open, unsuppressed row per
+# (array, event, component). NetApp EMS (and some other sources) store every firing
+# of an event as its own row, so counting rows put e.g. 1,803 identical "cooling
+# scan has not run" alerts on one array. The repeats stay in the table (they feed
+# the Occurrences column and the Resolved/All history); counts and the Active list
+# use this.
+def open_alert_groups_sql(where: str = "") -> str:
+    """Derived-table SQL: one row per active alert (latest open row per array +
+    event + component), with columns id, array_name, event, severity (lower-cased),
+    opened.
+    `where` adds AND-conditions on the messages table aliased `m0`."""
+    extra = f" AND {where}" if where else ""
+    return (
+        f"(SELECT id, array_name, event, LOWER(severity) AS severity, opened FROM ("
+        f"SELECT m0.id, m0.array_name, m0.event, m0.severity, m0.opened, ROW_NUMBER() OVER ("
+        f"PARTITION BY m0.array_name, m0.event, COALESCE(m0.component_name, '') "
+        f"ORDER BY m0.id DESC) AS rn "
+        f"FROM {SCHEMA}.messages m0 WITH (NOLOCK) "
+        f"WHERE m0.resolved = 0 AND m0.suppressed = 0{extra}) g0 WHERE g0.rn = 1)"
+    )
+
 def _f(v) -> Optional[float]:
     try:
         return None if v is None else float(v)
@@ -304,9 +325,9 @@ def fleet_summary(scope: Optional[FleetScope] = None) -> dict:
         cursor.execute(f"SELECT * FROM {SCHEMA}.metrics_current WITH (NOLOCK)")
         mc = rows_to_dicts(cursor, cursor.fetchall())
         cursor.execute(
-            f"SELECT array_name, LOWER(severity) AS severity, COUNT(*) AS n "
-            f"FROM {SCHEMA}.messages WITH (NOLOCK) WHERE resolved=0 AND suppressed=0 "
-            f"GROUP BY array_name, LOWER(severity)"
+            f"SELECT a.array_name, a.severity, COUNT(*) AS n "
+            f"FROM {open_alert_groups_sql()} a "
+            f"GROUP BY a.array_name, a.severity"
         )
         alerts = cursor.fetchall()
         cursor.execute(f"SELECT array_name, COUNT(*) FROM {SCHEMA}.volumes_cache WITH (NOLOCK) GROUP BY array_name")
@@ -349,7 +370,8 @@ def fleet_summary(scope: Optional[FleetScope] = None) -> dict:
         "total_iops": int(total_iops),
         "avg_read_latency_us": _avg_nonzero(r.get("read_latency_us") for r in reporting),
         "avg_write_latency_us": _avg_nonzero(r.get("write_latency_us") for r in reporting),
-        # counts across members (a stale array's open alerts still matter)
+        # counts across members (a stale array's open alerts still matter); one per
+        # array + event + component (open_alert_groups_sql), same as the Alerts page
         "active_alerts": sev["critical"] + sev["warning"] + sev["info"],
         "critical_alerts": sev["critical"],
         "warning_alerts": sev["warning"],
