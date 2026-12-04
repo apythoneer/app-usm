@@ -318,7 +318,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `cvlt_backupjobsummary` INSERT must upsert on `job_id`; flagged for PJ.)
 
 ### Fixed
-- **Collector data correctness: Hitachi, Oracle ZFSSA, Pure, HPE** (PR pending).
+- **Collector data correctness: Hitachi, Oracle ZFSSA, Pure, HPE** (#130).
   - Hitachi: LDEVs are paged (`headLdevId` + `count`, `ldevOption=defined`) and empty slots
     (`NOT DEFINED`) are always dropped. The old unfiltered fallback stored ~7,800 zero-size
     phantom volumes per VSP (38,692 rows) and never saw LDEVs above ID 8191 (HVDNP5409: 3,587
