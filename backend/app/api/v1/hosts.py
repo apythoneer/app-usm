@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from app.db.session import LIKE_ESCAPE, get_db_cursor, like_contains, like_escape, rows_to_dicts
 from app.schemas.host import HostSchema, HostGroupSchema
 from app.core.config import get_settings
+from app.core.timefmt import iso_utc
 
 router = APIRouter(prefix="/hosts", tags=["hosts"])
 settings = get_settings()
@@ -121,7 +122,7 @@ def _row_to_host(row: dict) -> dict:
         nqn=row.get("nqn"),
         host_group=row.get("host_group"),
         volumes=_safe_json(row.get("volumes")),
-        last_updated=str(row["last_updated"]) if row.get("last_updated") else None,
+        last_updated=iso_utc(row.get("last_updated")),
     ).model_dump()
 
 
@@ -274,5 +275,5 @@ def _row_to_hgroup(row: dict) -> HostGroupSchema:
         hgroup_name=row.get("hgroup_name", ""),
         hosts=_safe_json(row.get("hosts")),
         volumes=_safe_json(row.get("volumes")),
-        last_updated=str(row["last_updated"]) if row.get("last_updated") else None,
+        last_updated=iso_utc(row.get("last_updated")),
     )

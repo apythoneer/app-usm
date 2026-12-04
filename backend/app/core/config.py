@@ -190,6 +190,13 @@ class Settings(BaseSettings):
     # 1800s (30 min) tolerates a few missed collection cycles without flapping.
     health_offline_after_seconds: int = Field(default=1800, alias="HEALTH_OFFLINE_AFTER_SECONDS")
 
+    # Fleet freshness — a metrics_current row older than this many hours is
+    # "stale": it is still listed (flagged stale) but no longer counted in fleet
+    # capacity / utilisation / performance totals (app/services/fleet_scope.py).
+    # Wider than health_offline_after_seconds on purpose: a short outage marks the
+    # array offline without making the fleet totals jump.
+    fleet_freshness_hours: float = Field(default=24, alias="FLEET_FRESHNESS_HOURS")
+
     # Collector intervals (seconds)
     metrics_interval: int = Field(default=300, alias="METRICS_INTERVAL")
     volumes_interval: int = Field(default=1800, alias="VOLUMES_INTERVAL")

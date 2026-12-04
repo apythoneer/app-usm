@@ -1,19 +1,42 @@
-export function formatBytes(bytes?: number | null, decimals = 1): string {
-  if (bytes == null || bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB']
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1)
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(decimals))} ${sizes[i]}`
+// ── Capacity units ──────────────────────────────────────────────────────────
+// Every capacity the API returns is BINARY: `*_bytes` are bytes and every `*_tb`
+// field is TiB (bytes / 2^40). So all sizes render with base 1024 and IEC labels
+// (KiB, MiB, GiB, TiB, PiB) — never "TB"/"PB", which mean base 1000 and made the
+// same fleet read 43.95 PB on one page and 42.92 PiB on another.
+
+const UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB', 'ZiB']
+export const TIB_BYTES = 1024 ** 4
+
+/** Bytes -> "1.5 TiB". null/undefined/NaN -> "—"; sub-byte values clamp to B;
+ *  negatives keep their sign. PiB and up get 2 decimals by default. */
+export function formatBytes(bytes?: number | null, decimals?: number): string {
+  if (bytes == null || !Number.isFinite(bytes)) return '—'
+  if (bytes === 0) return '0 B'
+  const sign = bytes < 0 ? '-' : ''
+  const abs = Math.abs(bytes)
+  const i = Math.max(0, Math.min(Math.floor(Math.log(abs) / Math.log(1024)), UNITS.length - 1))
+  const d = decimals ?? (i >= 5 ? 2 : i === 0 ? (abs < 1 ? 1 : 0) : 1)
+  return `${sign}${(abs / 1024 ** i).toFixed(d)} ${UNITS[i]}`
 }
 
-// Format a value already expressed in TB, wrapping into PB / EB so fleet-scale
-// numbers stay readable (e.g. 12480 TB -> "12.48 PB"). Base-1000 to match the
-// TB figures the backend reports.
-export function formatTB(tb?: number | null): string {
-  if (tb == null) return '—'
-  if (tb >= 1_000_000) return `${(tb / 1_000_000).toFixed(2)} EB`
-  if (tb >= 1_000) return `${(tb / 1_000).toFixed(2)} PB`
-  return `${tb.toFixed(1)} TB`
+/** A value already in TiB (any `*_tb` API field) -> adaptive binary units, so
+ *  fleet totals read "43.03 PiB" and a small volume reads "3.2 GiB", not "0.0 TB". */
+export function formatTB(tib?: number | null, decimals?: number): string {
+  if (tib == null || !Number.isFinite(tib)) return '—'
+  return formatBytes(tib * TIB_BYTES, decimals)
+}
+
+/** Signed TiB change: "+1.2 TiB" / "−340.5 GiB" / "0 B". */
+export function formatTBSigned(tib?: number | null, decimals?: number): string {
+  if (tib == null || !Number.isFinite(tib)) return '—'
+  if (tib === 0) return '0 B'
+  return `${tib > 0 ? '+' : '−'}${formatTB(Math.abs(tib), decimals)}`
+}
+
+/** Compact chart-axis tick for TiB values: "0", "512 TiB", "43.9 PiB". */
+export function formatTBTick(tib: number): string {
+  if (!Number.isFinite(tib) || tib === 0) return '0'
+  return formatTB(tib, Math.abs(tib) >= 1024 ? 1 : 0)
 }
 
 export function formatIOPS(iops?: number | null): string {

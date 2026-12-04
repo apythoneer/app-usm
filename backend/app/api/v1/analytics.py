@@ -12,6 +12,8 @@ from fastapi.responses import StreamingResponse
 from app.db.session import get_db_cursor, is_postgres, pg_online_index_ready, rows_to_dicts, savepoint
 from app.core.config import get_settings
 from app.services.capacity_projection import compute_daily_trend, forecast_capacity
+from app.services import fleet_scope
+from app.core.timefmt import iso_utc
 
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
@@ -394,10 +396,14 @@ _TIB = 1099511627776.0  # bytes per TiB
 def _fetch_capacity_breakdown() -> dict:
     """
     Aggregate usable/used/free capacity across the fleet, grouped by
-    vendor, by cloud/group, and by the vendor×cloud pivot.
+    vendor, by cloud/group, and by the vendor×cloud pivot. Sizes in TiB.
 
     Joins live metrics (metrics_current) with the managed_arrays inventory
     so each array is attributed to its vendor and its cloud/site group.
+
+    Counts the same arrays as /arrays/fleet-stats (services/fleet_scope): only
+    arrays reported within FLEET_FRESHNESS_HOURS, never a disabled array or a
+    duplicate NetApp cluster identity. Utilisation is used / usable.
     """
     # LEFT JOIN so arrays present in metrics_current but missing from
     # managed_arrays still appear (group falls back to 'Unassigned').
@@ -407,19 +413,19 @@ def _fetch_capacity_breakdown() -> dict:
             COALESCE(ma.vendor, mc.vendor, 'unknown')              AS vendor,
             COALESCE(NULLIF(ma.group_label, ''), 'Unassigned')     AS cloud,
             CAST(mc.capacity_total AS FLOAT)                       AS capacity_total,
-            CAST(mc.capacity_used  AS FLOAT)                       AS capacity_used
+            CAST(mc.capacity_used  AS FLOAT)                       AS capacity_used,
+            mc.collected_at
         FROM {SCHEMA}.metrics_current mc WITH (NOLOCK)
         LEFT JOIN {SCHEMA}.managed_arrays ma WITH (NOLOCK)
             ON ma.array_name = mc.array_name
-        -- Exclude arrays explicitly disabled in managed_arrays so the Capacity
-        -- page fleet totals match fleet-stats (which already excludes them);
-        -- arrays absent from managed_arrays (enabled IS NULL) still count.
-        WHERE ISNULL(ma.enabled, 1) = 1
     """
 
+    scope = fleet_scope.load_scope()
     with get_db_cursor() as cursor:
         cursor.execute(base_sql)
         rows = rows_to_dicts(cursor, cursor.fetchall())
+    rows = [r for r in rows
+            if scope.row_status(r.get("array_name"), r.get("collected_at")) == fleet_scope.REPORTING]
 
     def _blank() -> dict:
         return {"arrays": 0, "usable_bytes": 0.0, "used_bytes": 0.0}
@@ -464,8 +470,15 @@ def _fetch_capacity_breakdown() -> dict:
             "utilization_pct": round((used / usable * 100), 1) if usable > 0 else 0.0,
         }
 
+    counts = scope.counts()
     return {
-        "fleet": _finalize(fleet),
+        "fleet": {
+            **_finalize(fleet),
+            # arrays left out of the totals above (listed elsewhere, flagged)
+            "stale_arrays": counts[fleet_scope.STALE],
+            "never_collected_arrays": counts[fleet_scope.NEVER],
+            "freshness_hours": settings.fleet_freshness_hours,
+        },
         "by_vendor": [
             {"vendor": k, **_finalize(v)}
             for k, v in sorted(by_vendor.items(), key=lambda x: -x[1]["usable_bytes"])
@@ -485,7 +498,8 @@ def _fetch_capacity_breakdown() -> dict:
 async def get_capacity_breakdown():
     """
     Usable / used / allocated capacity broken down by platform (vendor),
-    by cloud (group_label), and as a vendor×cloud pivot. All sizes in TB.
+    by cloud (group_label), and as a vendor×cloud pivot. All sizes in TiB
+    (bytes / 2^40), like every *_tb field the API returns.
     """
     return await run_in_threadpool(_fetch_capacity_breakdown)
 
@@ -563,7 +577,7 @@ def _fetch_array_growth(array_name: str, months: int) -> dict:
         cur_used = float(current.get("capacity_used") or 0)
         delta = cur_used - start_used
         ytd = {
-            "start_date": str(ytd_start.get("collected_at")),
+            "start_date": iso_utc(ytd_start.get("collected_at")),
             "start_used_tb": _to_tb(start_used),
             "current_used_tb": _to_tb(cur_used),
             "growth_tb": round(delta / _TIB, 2),
@@ -577,12 +591,12 @@ def _fetch_array_growth(array_name: str, months: int) -> dict:
             "usable_tb": _to_tb(current.get("capacity_total")) if current else None,
             "used_tb": _to_tb(current.get("capacity_used")) if current else None,
             "used_pct": current.get("capacity_used_pct") if current else None,
-            "collected_at": str(current.get("collected_at")) if current else None,
+            "collected_at": iso_utc(current.get("collected_at")) if current else None,
         },
         "ytd": ytd,
         "trend": [
             {
-                "date": str(t.get("collected_at")),
+                "date": iso_utc(t.get("collected_at")),
                 "usable_tb": _to_tb(t.get("capacity_total")),
                 "used_tb": _to_tb(t.get("capacity_used")),
                 "used_pct": t.get("capacity_used_pct"),
@@ -656,7 +670,7 @@ def _fetch_top_growers(days: int, limit: int) -> List[dict]:
         out.append({
             "array_name": name,
             "vendor": (cur.get("vendor") or "unknown").lower(),
-            "start_date": str(start.get("collected_at")),
+            "start_date": iso_utc(start.get("collected_at")),
             "start_used_tb": round(start_used / _TIB, 2),
             "current_used_tb": round(cur_used / _TIB, 2),
             "delta_tb": round(delta / _TIB, 2),
@@ -827,7 +841,7 @@ def _fetch_volume_growth(array_name: str, volume_name: str, days: int) -> dict:
 
     series = [
         {
-            "date": str(t.get("collected_at")),
+            "date": iso_utc(t.get("collected_at")),
             "size_tb": round(float(t.get("size") or 0) / _TIB, 3),
             "used_tb": round(float(t.get("used") or 0) / _TIB, 3),
             "data_reduction": round(float(t.get("data_reduction") or 1), 2),
@@ -922,7 +936,7 @@ def _fetch_top_volume_growers(days: int, limit: int, array_name: Optional[str]) 
             "array_name": cur["array_name"],
             "vendor": (cur.get("vendor") or "unknown").lower(),
             "volume_name": cur["volume_name"],
-            "start_date": str(start.get("collected_at")),
+            "start_date": iso_utc(start.get("collected_at")),
             "start_used_tb": round(start_used / _TIB, 3),
             "current_used_tb": round(cur_used / _TIB, 3),
             "delta_tb": round(delta / _TIB, 3),
@@ -992,6 +1006,10 @@ def _fetch_array_capacity_rows() -> List[dict]:
     """
     One row per array combining live capacity (metrics_current) with inventory
     (managed_arrays), enriched with derived cloud_type / csp classification.
+
+    Same membership as the dashboard (services/fleet_scope): no disabled arrays,
+    one identity per NetApp cluster. Each row carries `data_status`; the summary
+    sheets only total `reporting` rows, like fleet-stats.
     """
     sql = f"""
         SELECT
@@ -1013,12 +1031,15 @@ def _fetch_array_capacity_rows() -> List[dict]:
         WHERE ISNULL(ma.enabled, 1) = 1
         ORDER BY mc.array_name
     """
+    scope = fleet_scope.load_scope()
     with get_db_cursor() as cursor:
         cursor.execute(sql)
         rows = rows_to_dicts(cursor, cursor.fetchall())
 
     out: List[dict] = []
     for r in rows:
+        if not scope.is_member(r.get("array_name")):
+            continue
         total = float(r.get("capacity_total") or 0)
         used = float(r.get("capacity_used") or 0)
         free = max(total - used, 0.0)
@@ -1038,16 +1059,20 @@ def _fetch_array_capacity_rows() -> List[dict]:
             "used_tb": round(used / _TIB, 2),
             "free_tb": round(free / _TIB, 2),
             "utilization_pct": round((used / total * 100), 1) if total > 0 else 0.0,
-            "data_reduction": round(float(r.get("data_reduction") or 0), 2),
-            "collected_at": str(r.get("collected_at") or ""),
+            "data_reduction": round(float(r["data_reduction"]), 2) if r.get("data_reduction") is not None else None,
+            "data_status": scope.row_status(r.get("array_name"), r.get("collected_at")),
+            "collected_at": iso_utc(r.get("collected_at")) or "",
         })
     return out
 
 
 def _summarize(rows: List[dict], key: str) -> List[dict]:
-    """Group rows by a key, summing capacity. Returns sorted list of dicts."""
+    """Group rows by a key, summing capacity. Returns sorted list of dicts.
+    Only arrays reported within the freshness window are totalled."""
     agg: dict = {}
     for r in rows:
+        if r.get("data_status") != fleet_scope.REPORTING:
+            continue
         k = r.get(key) or "Unknown"
         a = agg.setdefault(k, {key: k, "arrays": 0, "usable_tb": 0.0, "used_tb": 0.0, "free_tb": 0.0})
         a["arrays"] += 1
@@ -1105,19 +1130,21 @@ def _build_capacity_workbook() -> bytes:
         ("site", "Site", 18),
         ("model", "Model", 18),
         ("status", "Status", 12),
-        ("usable_tb", "Usable (TB)", 13),
-        ("used_tb", "Used (TB)", 12),
-        ("free_tb", "Free (TB)", 12),
+        ("usable_tb", "Usable (TiB)", 13),
+        ("used_tb", "Used (TiB)", 12),
+        ("free_tb", "Free (TiB)", 12),
         ("utilization_pct", "Util %", 9),
         ("data_reduction", "Data Reduction", 14),
-        ("collected_at", "Collected At", 22),
-    ], rows, f"USM Capacity — Per Array  ({len(rows)} arrays)")
+        ("data_status", "Data", 11),
+        ("collected_at", "Collected At (UTC)", 24),
+    ], rows, f"ORBITS Capacity (TiB) — Per Array  ({len(rows)} arrays; "
+             f"totals count only arrays reported in the last {settings.fleet_freshness_hours:g} h)")
 
     summary_cols_base = [
         ("arrays", "Arrays", 10),
-        ("usable_tb", "Usable (TB)", 13),
-        ("used_tb", "Used (TB)", 12),
-        ("free_tb", "Free (TB)", 12),
+        ("usable_tb", "Usable (TiB)", 13),
+        ("used_tb", "Used (TiB)", 12),
+        ("free_tb", "Free (TiB)", 12),
         ("utilization_pct", "Util %", 9),
     ]
 
@@ -1126,7 +1153,7 @@ def _build_capacity_workbook() -> bytes:
         wb.create_sheet("By Cloud Type"),
         [("cloud_type", "Cloud Type", 16)] + summary_cols_base,
         _summarize(rows, "cloud_type"),
-        "Capacity by Cloud Type (On-Prem vs Cloud)",
+        "Capacity by Cloud Type (On-Prem vs Cloud), TiB",
     )
 
     # Sheet 3: by CSP
@@ -1134,7 +1161,7 @@ def _build_capacity_workbook() -> bytes:
         wb.create_sheet("By CSP"),
         [("csp", "CSP", 16)] + summary_cols_base,
         _summarize(rows, "csp"),
-        "Capacity by Cloud Provider (CSP)",
+        "Capacity by Cloud Provider (CSP), TiB",
     )
 
     # Sheet 4: by vendor
@@ -1142,7 +1169,7 @@ def _build_capacity_workbook() -> bytes:
         wb.create_sheet("By Vendor"),
         [("vendor", "Vendor", 16)] + summary_cols_base,
         _summarize(rows, "vendor"),
-        "Capacity by Platform (Vendor)",
+        "Capacity by Platform (Vendor), TiB",
     )
 
     # Sheet 5: by group
@@ -1150,12 +1177,14 @@ def _build_capacity_workbook() -> bytes:
         wb.create_sheet("By Group"),
         [("group_label", "Group", 24)] + summary_cols_base,
         _summarize(rows, "group_label"),
-        "Capacity by Group / Cloud Label",
+        "Capacity by Group / Cloud Label, TiB",
     )
 
     # Sheet 6: vendor × CSP pivot
     pivot_rows: dict = {}
     for r in rows:
+        if r.get("data_status") != fleet_scope.REPORTING:
+            continue
         k = (r["vendor"], r["csp"])
         a = pivot_rows.setdefault(k, {
             "vendor": r["vendor"], "csp": r["csp"],
@@ -1174,7 +1203,7 @@ def _build_capacity_workbook() -> bytes:
         wb.create_sheet("Vendor x CSP"),
         [("vendor", "Vendor", 16), ("csp", "CSP", 14)] + summary_cols_base,
         sorted(pivot_rows.values(), key=lambda x: -x["usable_tb"]),
-        "Capacity by Vendor × CSP",
+        "Capacity by Vendor × CSP, TiB",
     )
 
     buf = io.BytesIO()
@@ -1234,7 +1263,12 @@ _FLEET_OVERVIEW_TTL = 60
 
 @router.get("/fleet-overview")
 async def get_fleet_overview():
-    """Per-array inventory + capacity + counts for the Fleet dashboard."""
+    """Per-array inventory + capacity + counts for the Fleet dashboard.
+
+    One row per fleet member (services/fleet_scope): disabled arrays and duplicate
+    NetApp cluster identities are left out. `status` is reporting | stale | never;
+    only `reporting` rows belong in capacity totals (stale rows keep their last
+    known capacity for display; never-collected rows have none)."""
     hit = _fleet_overview_cache.get("data")
     if hit and (_time.time() - hit[0]) < _FLEET_OVERVIEW_TTL:
         return hit[1]
@@ -1245,11 +1279,13 @@ async def get_fleet_overview():
 
 
 def _fetch_fleet_overview() -> List[dict]:
+    scope = fleet_scope.load_scope()
     with get_db_cursor() as cursor:
         cursor.execute(
             f"""
             SELECT ma.array_name, ma.vendor, ma.group_label, ma.technology, ma.category, ma.model,
                    mc.capacity_total, mc.capacity_used, mc.capacity_used_pct, mc.data_reduction,
+                   mc.collected_at,
                    ISNULL(al.cnt,0) AS alerts, ISNULL(v.cnt,0) AS vols, ISNULL(h.cnt,0) AS hosts
             FROM {SCHEMA}.managed_arrays ma WITH (NOLOCK)
             LEFT JOIN {SCHEMA}.metrics_current mc WITH (NOLOCK) ON mc.array_name = ma.array_name
@@ -1265,9 +1301,15 @@ def _fetch_fleet_overview() -> List[dict]:
         )
         out = []
         for r in rows_to_dicts(cursor, cursor.fetchall()):
+            status = (scope.row_status(r.get("array_name"), r.get("collected_at"))
+                      if r.get("collected_at") else scope.status(r.get("array_name")))
+            if status not in fleet_scope.MEMBER_STATES:
+                continue
             g = r.get("group_label")
             out.append({
                 "name": r.get("array_name"),
+                "status": status,
+                "collected_at": r.get("collected_at"),
                 "vendor": r.get("vendor"),
                 "group": g,
                 "csp": _fleet_csp(g),

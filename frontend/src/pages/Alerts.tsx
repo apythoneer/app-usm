@@ -8,6 +8,7 @@ import { arraysApi } from '@/api/arrays'
 import { alertsApi } from '@/api/alerts'
 import { severityBg } from '@/utils/formatters'
 import type { Alert, ArraySummary, Severity } from '@/api/types'
+import { fmtDateTime } from '@/utils/time'
 
 const PAGE_SIZE = 50
 const SEVERITIES: Severity[] = ['critical', 'warning', 'info']
@@ -18,16 +19,12 @@ const STATUSES: { key: StatusFilter; label: string }[] = [
   { key: 'all', label: 'All' },
 ]
 
-// Compact timestamp: "Jun 25, 21:35" with the raw value on hover. Storage APIs
-// hand back a mix of ISO ("...Z"), space-separated, and already-local strings;
-// anything unparseable falls back to the raw text so nothing renders blank.
+// Compact timestamp in the viewer's local time: "Jun 25, 21:35", with the raw
+// value on hover. parseUtc treats offset-less values as UTC (what the API stores)
+// — a bare new Date() read them as local time and put "Seen" 6 h after
+// "Reported". Anything unparseable falls back to the raw text.
 function fmtTs(v?: string | null): string {
-  if (!v) return '—'
-  const d = new Date(v.includes('T') || v.includes('Z') ? v : v.replace(' ', 'T'))
-  if (isNaN(d.getTime())) return v
-  return d.toLocaleString(undefined, {
-    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
-  })
+  return fmtDateTime(v, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
 // ── Sort header ───────────────────────────────────────────────────────────────

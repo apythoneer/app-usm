@@ -18,6 +18,7 @@ from app.schemas.array import (
 )
 from app.core.config import get_settings
 from app.collectors import health as health_mod
+from app.services import fleet_scope
 
 logger = logging.getLogger("usm.api.arrays")
 router = APIRouter(prefix="/arrays", tags=["arrays"])
@@ -120,61 +121,36 @@ def _fetch_array(array_name: str) -> Optional[dict]:
 
 
 def _fetch_fleet_stats() -> dict:
-    # SQL Server is the single source of truth for current-state reads.
-    #
-    # This previously tried the SQLite cache first and returned it whenever
-    # total_arrays > 0. That was wrong: the SQLite `messages` table is created
-    # but never written (base.py `_write_to_cache` only mirrors metrics and
-    # volumes), so the cached active_alerts count was always 0 — and because the
-    # cache short-circuited before SQL Server, the dashboard reported 0 active
-    # alerts across the whole fleet. It also let dashboard counts (SQLite) drift
-    # from the Volumes/Hosts pages (SQL Server), which read a different store.
-    #
-    # The query below is a single NOLOCK round-trip (see b2d1f59) and the June
-    # batching work removed most of the write contention that made it slow, so
-    # serving it live is cheap. SQLite remains a write-through mirror and backs
-    # /health; it is not a read path until it can mirror alert state correctly.
-    with get_db_cursor() as cursor:
-        # Exclude arrays disabled in managed_arrays (e.g. decommissioned ones that
-        # still have a stale metrics_current row) so fleet totals match the
-        # dashboard array list, which now filters the same way.
-        NOT_DISABLED = (f"array_name NOT IN "
-                        f"(SELECT array_name FROM {SCHEMA}.managed_arrays WITH (NOLOCK) WHERE enabled=0)")
-        DIS = f"WHERE {NOT_DISABLED}"
-        # Combine all stats into a single query using NOLOCK to avoid blocking
-        # during concurrent collector writes. This prevents query timeouts.
-        cursor.execute(f"""
-            SELECT
-                (SELECT COUNT(*) FROM {SCHEMA}.metrics_current WITH (NOLOCK) {DIS}) AS total_arrays,
-                (SELECT ISNULL(SUM(CAST(capacity_total AS FLOAT)) / 1099511627776.0, 0) FROM {SCHEMA}.metrics_current WITH (NOLOCK) {DIS}) AS total_capacity_tb,
-                (SELECT ISNULL(SUM(CAST(capacity_used  AS FLOAT)) / 1099511627776.0, 0) FROM {SCHEMA}.metrics_current WITH (NOLOCK) {DIS}) AS total_used_tb,
-                (SELECT ISNULL(AVG(capacity_used_pct), 0) FROM {SCHEMA}.metrics_current WITH (NOLOCK) {DIS}) AS avg_utilization_pct,
-                (SELECT ISNULL(SUM(read_iops + write_iops), 0) FROM {SCHEMA}.metrics_current WITH (NOLOCK) {DIS}) AS total_iops,
-                (SELECT AVG(CAST(read_latency_us AS FLOAT)) FROM {SCHEMA}.metrics_current WITH (NOLOCK) {DIS}) AS avg_read_latency_us,
-                (SELECT AVG(CAST(write_latency_us AS FLOAT)) FROM {SCHEMA}.metrics_current WITH (NOLOCK) {DIS}) AS avg_write_latency_us,
-                (SELECT ISNULL(AVG(data_reduction), 1) FROM {SCHEMA}.metrics_current WITH (NOLOCK) {DIS}) AS avg_data_reduction,
-                (SELECT COUNT(*) FROM {SCHEMA}.messages WITH (NOLOCK) WHERE resolved=0 AND suppressed=0 AND {NOT_DISABLED}) AS active_alerts,
-                (SELECT COUNT(*) FROM {SCHEMA}.volumes_cache WITH (NOLOCK) {DIS}) AS total_volumes,
-                (SELECT COUNT(*) FROM {SCHEMA}.hosts_cache WITH (NOLOCK) {DIS}) AS total_hosts
-        """)
-        row = dict(zip([c[0] for c in cursor.description], cursor.fetchone() or []))
+    """Fleet-level figures for the dashboard stat row.
 
-    return row
+    Delegates to services.fleet_scope.fleet_summary — the single definition of
+    the fleet shared with the arrays table, Capacity, Fleet and daily_stats:
+    disabled arrays and duplicate NetApp cluster identities are never counted,
+    capacity/utilisation/performance come only from arrays reported within
+    FLEET_FRESHNESS_HOURS, utilisation is capacity-weighted (used / usable), and
+    latency averages ignore arrays that don't report performance (stored as 0).
+
+    Reads Postgres/SQL Server live (the SQLite cache never mirrored alert state,
+    which once made the dashboard show 0 active alerts).
+    """
+    return fleet_scope.fleet_summary()
 
 
 def _fetch_array_table() -> List[dict]:
-    """One NOLOCK round-trip: metrics_current + per-array counts (alerts/volumes/
-    hosts) + model from managed_arrays, excluding disabled arrays.
+    """One row per fleet member: metrics_current + per-array counts (alerts/
+    volumes/hosts) + model from managed_arrays.
 
-    Reads the same tables (and the same active-alert predicate) as
-    _fetch_fleet_stats and the Alerts/Volumes/Hosts pages, so the per-array counts
-    sum to the fleet totals — the dashboard and this table can't drift apart.
+    Reads the same tables (and the same active-alert predicate) as fleet-stats and
+    the Alerts/Volumes/Hosts pages, so the per-array counts sum to the fleet totals.
+    Disabled arrays and duplicate NetApp cluster identities are left out; stale
+    rows are kept and flagged; enabled arrays that have NEVER produced a metrics
+    row are appended with no metrics, so they show as Offline / never collected
+    instead of silently missing.
 
     Selects mc.* (not a column list) so a column the collector's migration adds
     later (e.g. health_detail) never breaks this query if the API starts first.
-    Enabled arrays that have NEVER produced a metrics row are appended with no
-    metrics, so they show as Offline instead of silently missing.
     """
+    scope = fleet_scope.load_scope()
     with get_db_cursor() as cursor:
         cursor.execute(f"""
             SELECT mc.*,
@@ -194,32 +170,40 @@ def _fetch_array_table() -> List[dict]:
             LEFT JOIN (SELECT array_name, COUNT(*) cnt FROM {SCHEMA}.hosts_cache WITH (NOLOCK)
                        GROUP BY array_name) h
                    ON h.array_name = mc.array_name
-            WHERE mc.array_name NOT IN
-                  (SELECT array_name FROM {SCHEMA}.managed_arrays WITH (NOLOCK) WHERE enabled=0)
             ORDER BY mc.array_name
         """)
         rows = rows_to_dicts(cursor, cursor.fetchall())
-
-        cursor.execute(f"""
-            SELECT ma.array_name, ma.vendor, ma.model, ma.group_label
-            FROM {SCHEMA}.managed_arrays ma WITH (NOLOCK)
-            WHERE ma.enabled = 1
-              AND NOT EXISTS (SELECT 1 FROM {SCHEMA}.metrics_current mc WITH (NOLOCK)
-                              WHERE mc.array_name = ma.array_name)
-        """)
-        never = rows_to_dicts(cursor, cursor.fetchall())
         now = _db_utc_now(cursor)
 
-    for r in never:
-        r.update(active_alerts=0, total_volumes=0, total_hosts=0, collected_at=None)
+    rows = [r for r in rows if scope.is_member(r.get("array_name"))]
     for r in rows:
         r["_db_utc_now"] = now
-    return sorted(rows + never, key=lambda r: (r.get("array_name") or "").lower())
+        r["data_status"] = scope.row_status(r.get("array_name"), r.get("collected_at"))
+    return sorted(rows + _never_collected_rows(scope, {r.get("array_name") for r in rows}),
+                  key=lambda r: (r.get("array_name") or "").lower())
+
+
+def _never_collected_rows(scope, have=frozenset()) -> List[dict]:
+    """Enabled arrays with no metrics_current row yet, as metric-less rows
+    (skipping any name in `have` — it reported since the scope was cached)."""
+    out = []
+    for name in scope.names(fleet_scope.NEVER):
+        if name in have:
+            continue
+        st = scope.get(name)
+        out.append({
+            "array_name": name, "vendor": st.vendor, "model": st.model,
+            "group_label": st.group, "active_alerts": 0, "total_volumes": 0,
+            "total_hosts": 0, "collected_at": None, "data_status": fleet_scope.NEVER,
+        })
+    return out
 
 
 def _health(row: dict):
     """Canonical (health, reason) for a metrics_current row — same rule on every
     surface (dashboard list, arrays table, drilldown)."""
+    if row.get("data_status") == fleet_scope.NEVER:
+        return health_mod.OFFLINE, "never collected — no metrics have been received for this array yet"
     return health_mod.evaluate(
         array_status=row.get("array_status"),
         controller_status=row.get("controller_status"),
@@ -261,6 +245,7 @@ def _row_to_table(row: dict) -> ArrayTableRow:
         total_volumes=row.get("total_volumes") or 0,
         total_hosts=row.get("total_hosts") or 0,
         collected_at=row.get("collected_at"),
+        data_status=row.get("data_status"),
     )
 
 
@@ -268,39 +253,51 @@ def _row_to_summary(row: dict, meta: dict) -> ArraySummary:
     name = row.get("array_name", "")
     m = meta.get(name, {})
     health, reason = _health(row)
+    vendor = row.get("vendor") or "unknown"
     return ArraySummary(
         array_name=name,
-        vendor=row.get("vendor", "pure"),
+        vendor=vendor if vendor in _VALID_VENDORS else "unknown",
         model=m.get("model"),                       # real hardware model
         firmware_version=row.get("purity_version"), # was mislabeled as "model"
         group=m.get("group"),
         capacity_total_bytes=row.get("capacity_total"),
         capacity_used_pct=row.get("capacity_used_pct"),
         data_reduction=row.get("data_reduction"),
-        total_iops=(row.get("read_iops") or 0) + (row.get("write_iops") or 0),
+        total_iops=_total_iops(row),
         read_latency_us=row.get("read_latency_us"),
         write_latency_us=row.get("write_latency_us"),
         health=health,
         health_reason=reason,
         array_status=row.get("array_status") or row.get("controller_status"),
         collected_at=row.get("collected_at"),
+        data_status=row.get("data_status"),
     )
 
 
+def _total_iops(row: dict):
+    """read+write IOPS, or None when the array reported neither (NULL = unknown,
+    e.g. a never-collected array or a vendor without performance data)."""
+    r, w = row.get("read_iops"), row.get("write_iops")
+    if r is None and w is None:
+        return None
+    return (r or 0) + (w or 0)
+
+
 def _row_to_metrics(row: dict, meta: dict) -> ArrayMetrics:
-    read_iops = row.get("read_iops") or 0
-    write_iops = row.get("write_iops") or 0
+    read_iops = row.get("read_iops")
+    write_iops = row.get("write_iops")
     name = row.get("array_name", "")
     m = meta.get(name, {})
     health, health_reason = _health(row)
+    vendor = row.get("vendor") or "unknown"
     return ArrayMetrics(
         array_name=name,
-        vendor=row.get("vendor", "pure"),
+        vendor=vendor if vendor in _VALID_VENDORS else "unknown",
         model=m.get("model"),                       # was never set -> blank drilldown
         firmware_version=row.get("purity_version"),
         read_iops=read_iops,
         write_iops=write_iops,
-        total_iops=read_iops + write_iops,
+        total_iops=_total_iops(row),
         read_latency_us=row.get("read_latency_us"),
         write_latency_us=row.get("write_latency_us"),
         read_bandwidth_bytes=row.get("read_bandwidth"),
@@ -320,9 +317,13 @@ def _row_to_metrics(row: dict, meta: dict) -> ArrayMetrics:
         uptime_seconds=row.get("uptime_seconds"),
         uptime_str=row.get("uptime_str"),
         collected_at=row.get("collected_at"),
+        data_status=row.get("data_status"),
         metadata={
             "purity_version": row.get("purity_version", ""),
             "group": m.get("group"),
+            # set when this identity is another name for a cluster counted under
+            # a different array_name (fleet_scope duplicate NetApp identities)
+            "duplicate_of": row.get("duplicate_of"),
         },
     )
 
@@ -663,25 +664,44 @@ async def get_arrays_table():
 
 @router.get("", response_model=List[ArraySummary])
 async def list_arrays(vendor: Optional[str] = Query(default=None)):
-    """List all arrays with summary metrics. Filter by ?vendor=pure|netapp|..."""
+    """List fleet members with summary metrics. Filter by ?vendor=pure|netapp|...
+
+    Same membership as fleet-stats and /arrays/table (services/fleet_scope):
+    disabled arrays (e.g. ODCSWING, stale for months) and duplicate NetApp cluster
+    identities are left out; stale rows are flagged `data_status="stale"`; enabled
+    arrays that were never collected are listed as Offline (`data_status="never"`).
+    """
     rows = await run_in_threadpool(_fetch_arrays, vendor)
+    scope = await run_in_threadpool(fleet_scope.load_scope)
     meta = _load_array_meta()
-    # Exclude arrays explicitly disabled in managed_arrays. A disabled array can
-    # linger in metrics_current with stale data (e.g. ODCSWING, last collected
-    # 2 months ago) and would otherwise render on the dashboard as if live.
-    return [
-        _row_to_summary(r, meta)
-        for r in rows
-        if meta.get(r.get("array_name", ""), {}).get("enabled", True)
-    ]
+    rows = [r for r in rows if scope.is_member(r.get("array_name", ""))]
+    for r in rows:
+        r["data_status"] = scope.row_status(r.get("array_name", ""), r.get("collected_at"))
+    have = {r.get("array_name") for r in rows}
+    if vendor:  # a vendor-filtered fetch can't tell us the other vendors' names
+        have |= set(scope.names(fleet_scope.REPORTING, fleet_scope.STALE))
+    rows += [r for r in _never_collected_rows(scope, have) if not vendor or r.get("vendor") == vendor]
+    rows.sort(key=lambda r: (r.get("array_name") or "").lower())
+    return [_row_to_summary(r, meta) for r in rows]
 
 
 @router.get("/{array_name}", response_model=ArrayMetrics)
 async def get_array(array_name: str):
-    """Get full metrics for a single array."""
+    """Get full metrics for a single array.
+
+    An enabled array that has never been collected returns an empty, Offline
+    record ("never collected") instead of a 404, so its row in the dashboard
+    tables opens a drilldown like every other row."""
     row = await run_in_threadpool(_fetch_array, array_name)
+    scope = await run_in_threadpool(fleet_scope.load_scope)
+    st = scope.get(array_name)
     if not row:
-        raise HTTPException(status_code=404, detail=f"Array '{array_name}' not found")
+        if not st or st.status != fleet_scope.NEVER:
+            raise HTTPException(status_code=404, detail=f"Array '{array_name}' not found")
+        row = {"array_name": array_name, "vendor": st.vendor, "collected_at": None}
+    row["data_status"] = (scope.row_status(array_name, row.get("collected_at"))
+                          if row.get("collected_at") else fleet_scope.NEVER)
+    row["duplicate_of"] = st.duplicate_of if st else None
     meta = _load_array_meta()
     return _row_to_metrics(row, meta)
 

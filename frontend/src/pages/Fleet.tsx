@@ -3,9 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { arraysApi } from '@/api/arrays'
 import type { FleetArray } from '@/api/types'
+import { formatBytes } from '@/utils/formatters'
 
-const TiB = 1099511627776
-const PiB = TiB * 1024
 const CSPS = ['AWS', 'Azure', 'GCP', 'On-Prem'] as const
 // Validated dark categorical hues (data-viz reference palette, dark surface).
 const CSP_COLOR: Record<string, string> = {
@@ -13,11 +12,13 @@ const CSP_COLOR: Record<string, string> = {
 }
 const TECH_ORDER = ['Block', 'File', 'Object', 'Unknown']
 
-function fmtCap(b: number): string {
-  if (b >= PiB) return (b / PiB).toFixed(2) + ' PiB'
-  if (b >= TiB) return (b / TiB).toFixed(1) + ' TiB'
-  return (b / (TiB / 1024)).toFixed(0) + ' GiB'
-}
+// Same binary units (TiB / PiB) as every other page.
+const fmtCap = (b: number) => formatBytes(b)
+// Only arrays reported within the freshness window count toward capacity; stale
+// rows keep their last-known size for display, never-collected rows have none.
+const counts = (a: FleetArray) => !a.status || a.status === 'reporting'
+const capOf = (a: FleetArray) => (counts(a) ? a.cap_total : 0)
+const usedOf = (a: FleetArray) => (counts(a) ? a.cap_used : 0)
 const fmtNum = (n: number) => (n >= 1000 ? n.toLocaleString() : String(n))
 const usedColor = (p: number) => (p >= 90 ? '#ef4444' : p >= 75 ? '#f59e0b' : '#3b82f6')
 // hex -> rgba, for the treemap's faded-envelope / solid-fill "tank" treatment
@@ -105,13 +106,17 @@ export default function Fleet() {
 
   // KPIs
   const k = useMemo(() => {
-    const cap = filtered.reduce((s, a) => s + a.cap_total, 0)
-    const used = filtered.reduce((s, a) => s + a.cap_used, 0)
-    const drs = filtered.filter((a) => a.dr != null).map((a) => a.dr as number)
+    const cap = filtered.reduce((s, a) => s + capOf(a), 0)
+    const used = filtered.reduce((s, a) => s + usedOf(a), 0)
+    // Data reduction weighted by used capacity (= total logical / total physical),
+    // over reporting arrays that report a ratio — not a plain mean of ratios.
+    const drRows = filtered.filter((a) => counts(a) && a.dr != null && a.dr > 0 && a.cap_used > 0)
+    const drW = drRows.reduce((s, a) => s + a.cap_used, 0)
     return {
       arrays: filtered.length,
+      reporting: filtered.filter(counts).length,
       cap, used, usedPct: cap ? (used / cap) * 100 : 0,
-      dr: drs.length ? drs.reduce((s, x) => s + x, 0) / drs.length : 0, drN: drs.length,
+      dr: drW ? drRows.reduce((s, a) => s + (a.dr as number) * a.cap_used, 0) / drW : 0, drN: drRows.length,
       hosts: filtered.reduce((s, a) => s + a.hosts, 0),
       vols: filtered.reduce((s, a) => s + a.vols, 0),
       alerts: filtered.reduce((s, a) => s + a.alerts, 0),
@@ -136,7 +141,7 @@ export default function Fleet() {
     const byDC: Record<string, DCNode> = {}
     for (const a of filtered) {
       const n = (byDC[a.dc] ??= { dc: a.dc, csp: a.csp, value: 0, used: 0, n: 0 })
-      n.value += a.cap_total; n.used += a.cap_used; n.n++
+      n.value += capOf(a); n.used += usedOf(a); n.n++
     }
     return squarify(Object.values(byDC).filter((n) => n.value > 0), treeW, treeH)
   }, [filtered, treeW])
@@ -215,10 +220,10 @@ export default function Fleet() {
   }
 
   const kpis = [
-    { l: 'Arrays', v: fmtNum(k.arrays), u: '', s: `of ${all.length} total`, onClick: clearAll },
-    { l: 'Total Capacity', v: fmtCap(k.cap).split(' ')[0], u: fmtCap(k.cap).split(' ')[1], s: 'usable' },
+    { l: 'Arrays', v: fmtNum(k.arrays), u: '', s: k.reporting !== k.arrays ? `${k.reporting} reporting · of ${all.length}` : `of ${all.length} total`, onClick: clearAll },
+    { l: 'Total Capacity', v: fmtCap(k.cap).split(' ')[0], u: fmtCap(k.cap).split(' ')[1], s: k.reporting !== k.arrays ? 'usable · reporting arrays' : 'usable' },
     { l: 'Used Capacity', v: fmtCap(k.used).split(' ')[0], u: fmtCap(k.used).split(' ')[1], s: `${k.usedPct.toFixed(0)}% of usable`, bar: k.usedPct },
-    { l: 'Avg Data Reduction', v: k.dr.toFixed(2), u: ':1', s: `${k.drN} reporting` },
+    { l: 'Data Reduction', v: k.drN ? k.dr.toFixed(2) : '—', u: k.drN ? ':1' : '', s: `weighted by used · ${k.drN} arrays` },
     { l: 'Hosts', v: fmtNum(k.hosts), u: '', s: 'attached' },
     { l: 'Volumes', v: fmtNum(k.vols), u: '', s: 'provisioned' },
     { l: 'Active Alerts', v: fmtNum(k.alerts), u: '', s: onlyAlerts ? 'filtering ✓' : 'click to filter', hot: k.alerts > 0, active: onlyAlerts, onClick: () => setOnlyAlerts((v) => !v) },
@@ -226,7 +231,7 @@ export default function Fleet() {
 
   const BarChart = ({ dim, colored }: { dim: keyof FleetArray; colored?: boolean }) => {
     const m: Record<string, { k: string; cap: number; used: number; n: number }> = {}
-    for (const a of filtered) { const key = String(a[dim]); const g = (m[key] ??= { k: key, cap: 0, used: 0, n: 0 }); g.cap += a.cap_total; g.used += a.cap_used; g.n++ }
+    for (const a of filtered) { const key = String(a[dim]); const g = (m[key] ??= { k: key, cap: 0, used: 0, n: 0 }); g.cap += capOf(a); g.used += usedOf(a); g.n++ }
     const rows = Object.values(m).sort((a, b) => b.cap - a.cap)
     const max = Math.max(...rows.map((r) => r.cap), 1)
     const selSet = dim === 'csp' ? csp : dim === 'vendor' ? vendor : tech
@@ -383,7 +388,11 @@ export default function Fleet() {
                 const pct = a.used_pct ?? 0
                 return (
                   <tr key={a.name} onClick={() => setDetail(a)} className="border-t border-gray-800 cursor-pointer hover:bg-gray-800/40">
-                    <td className="px-2.5 py-1.5 font-medium text-white whitespace-nowrap">{a.name}</td>
+                    <td className="px-2.5 py-1.5 font-medium text-white whitespace-nowrap">
+                      {a.name}
+                      {a.status === 'stale' && <span className="ml-1.5 text-[10px] font-normal px-1 py-0.5 rounded border border-amber-500/30 text-amber-400" title="Last collected more than the freshness window ago — not counted in capacity totals">stale</span>}
+                      {a.status === 'never' && <span className="ml-1.5 text-[10px] font-normal px-1 py-0.5 rounded border border-gray-600 text-gray-400" title="Enabled, but never collected">never collected</span>}
+                    </td>
                     <td className="px-2.5 py-1.5"><span className="text-[10px] font-semibold px-1.5 py-0.5 rounded text-white" style={{ background: CSP_COLOR[a.csp] }}>{a.csp}</span></td>
                     <td className="px-2.5 py-1.5 text-gray-400 whitespace-nowrap">{a.dc}</td>
                     <td className="px-2.5 py-1.5 text-gray-400">{a.vendor}</td>

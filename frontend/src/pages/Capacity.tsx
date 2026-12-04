@@ -12,13 +12,14 @@ import {
 import { arraysApi } from '@/api/arrays'
 import { volumesApi } from '@/api/volumes'
 import CapacityExplorer from '@/pages/CapacityExplorer'
-import { formatTB as tb } from '@/utils/formatters'
+import { formatTB as tb, formatTBSigned as tbSigned, formatTBTick as tbTick } from '@/utils/formatters'
 import type {
   CapacityBreakdown, CapacityBucket, VendorBucket, CloudBucket, VendorCloudBucket,
   DailyTrendResponse, TopGrowersResponse, ArrayGrowth, ArraySummary,
   VolumeHistoryCoverage, VolumeGrowth, TopVolumeGrowersResponse, Volume,
   PaginatedResponse, CapacityForecast,
 } from '@/api/types'
+import { parseUtc } from '@/utils/time'
 
 
 const TREND_RANGES = [
@@ -36,8 +37,10 @@ const DEFAULT_TREND_DAYS = 90
 
 
 function trendDate(v: string) {
-  const d = new Date(v)
-  return d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+  // parseUtc: date-only values are calendar days (a bare new Date() reads them as
+  // UTC midnight -> the previous day in the Americas); date-times are UTC.
+  const d = parseUtc(v)
+  return d ? d.toLocaleDateString([], { month: 'short', day: 'numeric' }) : v
 }
 
 
@@ -241,13 +244,13 @@ function FleetGrowthSummary() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
             <GrowthStat
               label={`Net Change (${spanDays}d)`}
-              value={`${growing ? '+' : ''}${tb(deltaTb)}`}
+              value={tbSigned(deltaTb)}
               sub={deltaPct != null ? `${deltaPct > 0 ? '+' : ''}${deltaPct.toFixed(1)}%` : undefined}
               tone={growing ? 'up' : 'down'}
             />
             <GrowthStat
               label="Avg Rate"
-              value={`${perDay >= 0 ? '+' : ''}${tb(Math.abs(perDay))}/day`}
+              value={`${tbSigned(perDay)}/day`}
               sub={projWindow > 0 ? `${projWindow}d trend · ${perDay >= 0 ? 'consuming' : 'reclaiming'}` : (perDay >= 0 ? 'consuming' : 'reclaiming')}
               tone={perDay >= 0 ? 'up' : 'down'}
             />
@@ -279,11 +282,11 @@ function FleetGrowthSummary() {
             <BarChart data={deltaSeries}>
               <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
               <XAxis dataKey="date" tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={trendDate} />
-              <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={(v: number) => `${v} TB`} width={64} />
+              <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={tbTick} width={64} />
               <Tooltip
                 {...tooltipStyle}
                 labelFormatter={trendDate}
-                formatter={(v: number) => [`${v >= 0 ? '+' : ''}${tb(v)}`, 'Change']}
+                formatter={(v: number) => [tbSigned(v), 'Change']}
               />
               <ReferenceLine y={0} stroke="#6b7280" />
               <Bar dataKey="change">
@@ -351,7 +354,7 @@ function FleetTrendChart() {
             <YAxis
               yAxisId="tb"
               tick={{ fill: '#6b7280', fontSize: 10 }}
-              tickFormatter={(v: number) => `${v} TB`}
+              tickFormatter={tbTick}
               width={64}
             />
             <YAxis
@@ -362,13 +365,14 @@ function FleetTrendChart() {
               tickFormatter={(v: number) => `${v}%`}
               width={44}
             />
-            <Tooltip {...tooltipStyle} labelFormatter={trendDate} />
+            <Tooltip {...tooltipStyle} labelFormatter={trendDate}
+              formatter={(v: number, name: string) => [name.startsWith('Util') ? `${v}%` : tb(v), name]} />
             <Legend wrapperStyle={{ fontSize: 11 }} />
             <Line
               yAxisId="tb"
               type="monotone"
               dataKey="total_capacity_tb"
-              name="Usable TB"
+              name="Usable"
               stroke="#6b7280"
               strokeDasharray="4 3"
               dot={false}
@@ -378,7 +382,7 @@ function FleetTrendChart() {
               yAxisId="tb"
               type="monotone"
               dataKey="total_used_tb"
-              name="Used TB"
+              name="Used"
               stroke="#3b82f6"
               dot={false}
               strokeWidth={2}
@@ -387,7 +391,7 @@ function FleetTrendChart() {
               yAxisId="pct"
               type="monotone"
               dataKey="avg_utilization_pct"
-              name="Avg Util %"
+              name="Util % (used / usable)"
               stroke="#f59e0b"
               dot={false}
               strokeWidth={1.5}
@@ -450,7 +454,7 @@ function ArrayGrowthDetail({ arrays }: { arrays: ArraySummary[] }) {
                 <p className="text-xs text-gray-500">YTD Change</p>
                 <p className={`text-2xl font-semibold mt-1 flex items-center gap-1 ${growthPositive ? 'text-emerald-400' : 'text-red-400'}`}>
                   {growthPositive ? <TrendingUp size={18} /> : <TrendingDown size={18} />}
-                  {growthPositive ? '+' : ''}{tb(ytd.growth_tb)}
+                  {tbSigned(ytd.growth_tb)}
                 </p>
               </div>
               <StatCard
@@ -467,11 +471,12 @@ function ArrayGrowthDetail({ arrays }: { arrays: ArraySummary[] }) {
               <LineChart data={trend}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
                 <XAxis dataKey="date" tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={trendDate} />
-                <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={(v: number) => `${v} TB`} width={64} />
-                <Tooltip {...tooltipStyle} labelFormatter={trendDate} />
+                <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={tbTick} width={64} />
+                <Tooltip {...tooltipStyle} labelFormatter={trendDate}
+                  formatter={(v: number, name: string) => [tb(v), name]} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Line type="monotone" dataKey="usable_tb" name="Usable TB" stroke="#6b7280" strokeDasharray="4 3" dot={false} strokeWidth={1.5} />
-                <Line type="monotone" dataKey="used_tb" name="Used TB" stroke="#3b82f6" dot={false} strokeWidth={2} />
+                <Line type="monotone" dataKey="usable_tb" name="Usable" stroke="#6b7280" strokeDasharray="4 3" dot={false} strokeWidth={1.5} />
+                <Line type="monotone" dataKey="used_tb" name="Used" stroke="#3b82f6" dot={false} strokeWidth={2} />
               </LineChart>
             </ResponsiveContainer>
           )}
@@ -545,7 +550,7 @@ function TopMoversTable() {
                     <td className={`py-2 pr-4 text-right font-medium ${up ? 'text-emerald-400' : 'text-red-400'}`}>
                       <span className="inline-flex items-center gap-1 justify-end">
                         {up ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
-                        {up ? '+' : ''}{tb(r.delta_tb)}
+                        {tbSigned(r.delta_tb)}
                       </span>
                     </td>
                     <td className={`py-2 pr-4 text-right ${up ? 'text-emerald-400' : 'text-red-400'}`}>
@@ -687,7 +692,7 @@ function VolumeGrowthSection({ arrays }: { arrays: ArraySummary[] }) {
                     <p className="text-xs text-gray-500">Change</p>
                     <p className={`text-2xl font-semibold mt-1 flex items-center gap-1 ${up ? 'text-emerald-400' : 'text-red-400'}`}>
                       {up ? <TrendingUp size={18} /> : <TrendingDown size={18} />}
-                      {up ? '+' : ''}{tb(g.growth_tb)}
+                      {tbSigned(g.growth_tb)}
                     </p>
                   </div>
                   <StatCard
@@ -706,11 +711,12 @@ function VolumeGrowthSection({ arrays }: { arrays: ArraySummary[] }) {
                   <LineChart data={trend}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
                     <XAxis dataKey="date" tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={trendDate} />
-                    <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={(v: number) => `${v} TB`} width={64} />
-                    <Tooltip {...tooltipStyle} labelFormatter={trendDate} />
+                    <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={tbTick} width={64} />
+                    <Tooltip {...tooltipStyle} labelFormatter={trendDate}
+                      formatter={(v: number, name: string) => [tb(v), name]} />
                     <Legend wrapperStyle={{ fontSize: 11 }} />
-                    <Line type="monotone" dataKey="size_tb" name="Provisioned TB" stroke="#6b7280" strokeDasharray="4 3" dot={false} strokeWidth={1.5} />
-                    <Line type="monotone" dataKey="used_tb" name="Used TB" stroke="#3b82f6" dot={false} strokeWidth={2} />
+                    <Line type="monotone" dataKey="size_tb" name="Provisioned" stroke="#6b7280" strokeDasharray="4 3" dot={false} strokeWidth={1.5} />
+                    <Line type="monotone" dataKey="used_tb" name="Used" stroke="#3b82f6" dot={false} strokeWidth={2} />
                   </LineChart>
                 </ResponsiveContainer>
               )}
@@ -753,7 +759,7 @@ function VolumeGrowthSection({ arrays }: { arrays: ArraySummary[] }) {
                     <td className={`py-2 pr-4 text-right font-medium ${rup ? 'text-emerald-400' : 'text-red-400'}`}>
                       <span className="inline-flex items-center gap-1 justify-end">
                         {rup ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
-                        {rup ? '+' : ''}{tb(r.delta_tb)}
+                        {tbSigned(r.delta_tb)}
                       </span>
                     </td>
                     <td className={`py-2 pr-4 text-right ${rup ? 'text-emerald-400' : 'text-red-400'}`}>
@@ -851,9 +857,9 @@ function ForecastPanel({ arrays }: { arrays: ArraySummary[] }) {
                 <p className="text-xs text-gray-500">Change</p>
                 <p className={`text-2xl font-semibold mt-1 flex items-center gap-1 ${changePos ? 'text-emerald-400' : 'text-red-400'}`}>
                   {changePos ? <TrendingUp size={18} /> : <TrendingDown size={18} />}
-                  {fc.projected_change_tb != null ? `${changePos ? '+' : ''}${tb(fc.projected_change_tb)}` : '—'}
+                  {fc.projected_change_tb != null ? tbSigned(fc.projected_change_tb) : '—'}
                 </p>
-                <p className="text-xs text-gray-500 mt-0.5">{fc.rate_tb_per_day >= 0 ? '+' : ''}{tb(Math.abs(fc.rate_tb_per_day))}/day</p>
+                <p className="text-xs text-gray-500 mt-0.5">{tbSigned(fc.rate_tb_per_day)}/day</p>
               </div>
               <div className="card">
                 <p className="text-xs text-gray-500">Projected Full</p>
@@ -943,7 +949,7 @@ export default function Capacity() {
         <div className="flex items-center gap-3">
           {fleet && (
             <span className="text-xs text-gray-500">
-              {fleet.arrays} arrays · {tb(fleet.usable_tb)} usable
+              {fleet.arrays} reporting arrays · {tb(fleet.usable_tb)} usable
             </span>
           )}
           <button
@@ -970,10 +976,11 @@ export default function Capacity() {
         <>
           {/* Fleet summary */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <StatCard label="Usable (Allocated)" value={tb(fleet.usable_tb)} sub={`${fleet.arrays} arrays`} />
+            <StatCard label="Usable (Allocated)" value={tb(fleet.usable_tb)}
+              sub={`${fleet.arrays} reporting arrays${fleet.stale_arrays ? ` · ${fleet.stale_arrays} stale not counted` : ''}`} />
             <StatCard label="Used" value={tb(fleet.used_tb)} />
             <StatCard label="Free" value={tb(fleet.free_tb)} />
-            <StatCard label="Utilization" value={`${fleet.utilization_pct.toFixed(1)}%`}
+            <StatCard label="Utilization (used / usable)" value={`${fleet.utilization_pct.toFixed(1)}%`}
               sub={fleet.utilization_pct >= 85 ? 'running high' : undefined} />
           </div>
 
@@ -1017,8 +1024,8 @@ export default function Capacity() {
               <BarChart data={chartData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
                 <XAxis dataKey="name" tick={{ fill: '#9ca3af', fontSize: 11 }} />
-                <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={(v) => `${v} TB`} width={60} />
-                <Tooltip {...tooltipStyle} formatter={(v: number) => tb(v)} />
+                <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={tbTick} width={60} />
+                <Tooltip {...tooltipStyle} formatter={(v: number, name: string) => [tb(v), name]} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
                 <Bar dataKey="Used" stackId="cap" fill="#3b82f6" />
                 <Bar dataKey="Free" stackId="cap" fill="#374151" />

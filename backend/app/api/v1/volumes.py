@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from app.db.session import LIKE_ESCAPE, get_db_cursor, like_contains, rows_to_dicts
 from app.schemas.volume import VolumeSchema
 from app.core.config import get_settings
+from app.core.timefmt import iso_utc
 
 
 class NoteUpdate(BaseModel):
@@ -143,5 +144,5 @@ def _row_to_volume(row: dict) -> dict:
         host_groups=_safe_json(row.get("host_groups")),
         protection_groups=_safe_json(row.get("protection_groups")),
         notes=row.get("notes"),
-        last_updated=str(row["last_updated"]) if row.get("last_updated") else None,
+        last_updated=iso_utc(row.get("last_updated")),
     ).model_dump()

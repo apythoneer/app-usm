@@ -9,6 +9,7 @@ from fastapi.concurrency import run_in_threadpool
 from app.db.session import get_db_cursor, rows_to_dicts
 from app.schemas.alert import AlertSchema
 from app.core.config import get_settings
+from app.core.timefmt import iso_utc
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 settings = get_settings()
@@ -132,15 +133,15 @@ def _row_to_alert(row: dict) -> AlertSchema:
         expected=row.get("expected"),
         actual=row.get("actual"),
         collected_at=row.get("collected_at"),
-        teams_notified=str(row["teams_notified"]) if row.get("teams_notified") else None,
+        teams_notified=iso_utc(row.get("teams_notified")),
         snow_ticket=row.get("snow_ticket"),
-        datadog_notified=str(row["datadog_notified"]) if row.get("datadog_notified") else None,
+        datadog_notified=iso_utc(row.get("datadog_notified")),
         datadog_event_id=row.get("datadog_event_id"),
         datadog_event_url=row.get("datadog_event_url"),
         occurrence_count=row.get("occurrence_count") or 1,
         event_occurrences=row.get("event_occurrences"),
-        first_seen=str(row["first_seen"]) if row.get("first_seen") else None,
-        last_seen=str(row["last_seen"]) if row.get("last_seen") else None,
+        first_seen=iso_utc(row.get("first_seen")),
+        last_seen=iso_utc(row.get("last_seen")),
         suppressed=bool(row.get("suppressed", 0)),
         resolved=bool(row.get("resolved", 0)),
     )

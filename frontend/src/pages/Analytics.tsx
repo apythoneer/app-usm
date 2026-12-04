@@ -9,6 +9,8 @@ import { arraysApi } from '@/api/arrays'
 import type { ArraySummary, TrendPoint } from '@/api/types'
 import { formatIOPS, formatLatency, formatBytes, formatPct } from '@/utils/formatters'
 
+import { parseUtc } from '@/utils/time'
+
 // 20-color palette for multi-array lines
 const LINE_COLORS = [
   '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6',
@@ -102,7 +104,14 @@ export default function Analytics() {
     staleTime: 60_000,
   })
 
-  const allArrayNames: string[] = trend?.arrays ?? []
+  // Fleet members only (/arrays leaves out disabled arrays and the duplicate
+  // identities of a NetApp cluster), so one cluster is one line, not three.
+  const allArrayNames: string[] = useMemo(() => {
+    const names = trend?.arrays ?? []
+    if (arrays.length === 0) return names
+    const members = new Set(arrays.map((a) => a.array_name))
+    return names.filter((n) => members.has(n))
+  }, [trend, arrays])
   const rawData: TrendPoint[] = trend?.data ?? []
   const bucketMin = trend?.bucket_min ?? 0
 
@@ -124,7 +133,8 @@ export default function Analytics() {
       .map(([name]) => name)
   }, [rawData, metric])
 
-  const visibleArrays = useMemo(() => {
+  // Arrays passing the vendor / group filters (before Top-N).
+  const filteredArrays = useMemo(() => {
     let visible = allArrayNames
     if (vendorFilter) {
       const set = new Set(arrays.filter((a) => a.vendor === vendorFilter).map((a) => a.array_name))
@@ -134,16 +144,27 @@ export default function Analytics() {
       const set = new Set(arrays.filter((a) => a.group === groupFilter).map((a) => a.array_name))
       visible = visible.filter((n) => set.has(n))
     }
+    return visible
+  }, [allArrayNames, arrays, vendorFilter, groupFilter])
+
+  // Top-N is ranked WITHIN the vendor/group filter. Ranking the whole fleet first
+  // and then filtering left e.g. HPE with nothing (no HPE array in the fleet top 10).
+  const topRanked = useMemo(() => {
+    if (topN <= 0) return null
+    const pool = new Set(filteredArrays)
+    return new Set(metricRank.filter((n) => pool.has(n)).slice(0, topN))
+  }, [filteredArrays, metricRank, topN])
+
+  const visibleArrays = useMemo(() => {
+    let visible = filteredArrays
     if (arrayFilter.length > 0) {
       const sel = new Set(arrayFilter)
       visible = visible.filter((n) => sel.has(n))
-    }
-    if (topN > 0 && arrayFilter.length === 0) {
-      const top = new Set(metricRank.slice(0, topN))
-      visible = visible.filter((n) => top.has(n))
+    } else if (topRanked) {
+      visible = visible.filter((n) => topRanked.has(n))
     }
     return visible
-  }, [allArrayNames, arrays, vendorFilter, groupFilter, arrayFilter, topN, metricRank])
+  }, [filteredArrays, arrayFilter, topRanked])
 
   // Pivot: shared bucket grid → { t: ms, [array]: value }. The server already
   // aggregated one row per (array, bucket), so this is a straight assignment —
@@ -155,7 +176,8 @@ export default function Analytics() {
       if (!visSet.has(pt.array_name)) return
       const v = metric.accessor(pt)
       if (v == null) return
-      const t = new Date(pt.bucket).getTime()
+      const t = parseUtc(pt.bucket)?.getTime()
+      if (t == null) return
       ;(byBucket[t] ??= { t } as Record<string, number>)[pt.array_name] = v
     })
     return Object.values(byBucket).sort((a, b) => (a.t as number) - (b.t as number))
@@ -170,9 +192,14 @@ export default function Analytics() {
     return visibleArrays.filter((n) => present.has(n))
   }, [chartData, visibleArrays])
 
-  // Fleet snapshot for the selected metric (latest bucket).
+  // Fleet snapshot for the selected metric at the latest COMPLETE bucket. The
+  // newest bucket is still filling (e.g. "Reporting 21" of 57 arrays), so use the
+  // last bucket whose window has ended; fall back to the newest if none has.
   const snapshot = useMemo(() => {
-    const last = chartData[chartData.length - 1]
+    const now = Date.now()
+    const span = (bucketMin || 0) * 60_000
+    const complete = chartData.filter((r) => (r.t as number) + span <= now)
+    const last = complete[complete.length - 1] ?? chartData[chartData.length - 1]
     if (!last) return null
     const entries = activeSeries
       .map((n) => [n, last[n] as number] as const)
@@ -185,8 +212,9 @@ export default function Analytics() {
       peak: peak[1],
       peakArray: peak[0],
       count: entries.length,
+      at: last.t as number,
     }
-  }, [chartData, activeSeries])
+  }, [chartData, activeSeries, bucketMin])
 
   function toggleArray(name: string) {
     setArrayFilter((prev) =>
@@ -325,7 +353,7 @@ export default function Analytics() {
           <div className="flex flex-wrap gap-1.5 mt-3 pt-3 border-t border-gray-800">
             {allArrayNames.map((name, i) => {
               const active = arrayFilter.length === 0 || arrayFilter.includes(name)
-              const inTopN = topN === 0 || metricRank.indexOf(name) < topN
+              const inTopN = !topRanked || topRanked.has(name)
               return (
                 <button
                   key={name}
@@ -364,7 +392,7 @@ export default function Analytics() {
           <div className="card py-3">
             <p className="text-[10px] uppercase tracking-wide text-gray-600">Reporting</p>
             <p className="text-lg font-semibold text-white mt-0.5">{snapshot.count}</p>
-            <p className="text-[10px] text-gray-500">arrays with data</p>
+            <p className="text-[10px] text-gray-500">arrays with data · {timeLabel(snapshot.at, hours)}</p>
           </div>
         </div>
       )}
@@ -400,7 +428,7 @@ export default function Analytics() {
                 tickFormatter={metric.format}
                 width={64}
               />
-              <Tooltip {...tooltipStyle} formatter={(v: number) => [metric.format(v), '']} />
+              <Tooltip {...tooltipStyle} formatter={(v: number, name: string) => [metric.format(v), name]} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               {activeSeries.map((name) => (
                 <Line

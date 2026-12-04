@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import get_settings
 from app.core.auth import require_admin_for_writes, router as auth_router
+from app.core.utc_response import UtcJSONResponse
 from app.api.v1.router import router as api_v1_router
 from app.api.ext.router import router as ext_api_router
 from app.collectors.scheduler import build_scheduler
@@ -126,6 +127,9 @@ app = FastAPI(
     redoc_url="/redoc" if settings.debug else None,
     openapi_url="/openapi.json" if settings.debug else None,
     lifespan=lifespan,
+    # Every JSON response emits date-times as ISO-8601 UTC with Z (app/core/utc_response.py):
+    # stored timestamps are naive UTC, which browsers would otherwise read as local time.
+    default_response_class=UtcJSONResponse,
 )
 
 app.add_middleware(
