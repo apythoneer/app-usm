@@ -55,6 +55,14 @@ class VendorMetricsCollector(BaseCollector):
 > `batch_upsert()` defaults to `delete_missing=True`, and the delete-then-insert
 > vendors unconditionally DELETE before INSERT. All six vendors implement this guard;
 > new vendors must too.
+>
+> **`complete` (optional):** a volumes collector that can tell it listed the array's
+> WHOLE inventory (every page/listing answered) sets `data["complete"] = True`. Such a
+> set is trusted even when it is smaller than what is stored or empty: the save skips
+> the `would_shrink_below` partial-collect guard (Hitachi after paging to the last LDEV;
+> Oracle ZFSSA when pools move between cluster heads, or a standby head whose pools are
+> all served by its partner). `complete = False` means a listing failed: keep the stored
+> rows. Without the key, the empty/shrink guards apply as before.
 4. `_write_to_cache(data)` — dual-write to SQLite (automatic, non-fatal).
 5. Returns a `CollectorResult` with `success`, `records_saved`, `errors`, `duration_seconds`.
 

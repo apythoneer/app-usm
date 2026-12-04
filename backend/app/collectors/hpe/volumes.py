@@ -7,8 +7,8 @@ Auto-registered with CollectorRegistry.
 
 import json
 import logging
-from datetime import datetime
-from typing import Any, Dict
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
 
 from app.collectors.base import BaseCollector, CollectorResult
 from app.collectors.registry import CollectorRegistry
@@ -22,6 +22,49 @@ from app.schemas.array import ArrayConfig
 logger = logging.getLogger("usm.hpe.volumes")
 settings = get_settings()
 SCHEMA = settings.db_schema
+MIB = 1048576
+
+
+def is_system_volume(v: dict) -> bool:
+    """WSAPI lists the array's own volumes (.srdata, .mgmtdata, .shared.*) next to
+    the user's; they are not provisioned storage, so they're not inventory."""
+    name = v.get("name") or ""
+    return name.startswith(".") or bool((v.get("policies") or {}).get("system"))
+
+
+def _created_iso(v: dict) -> str:
+    iso = v.get("creationTime8601")
+    if iso:
+        return str(iso)[:50]
+    sec = v.get("creationTimeSec")
+    if isinstance(sec, (int, float)) and sec > 0:
+        return datetime.fromtimestamp(sec, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    return ""
+
+
+def volume_row(v: dict, array_name: str, now: str = "") -> Optional[dict]:
+    """One WSAPI volume -> a volumes_cache row (None for system volumes)."""
+    name = v.get("name", "")
+    if not name or is_system_volume(v):
+        return None
+    size_mib = v.get("sizeMiB", 0) or 0
+    usr_used = (v.get("userSpace") or {}).get("usedMiB", 0) or 0
+    snap_mib = (v.get("snapshotSpace") or {}).get("usedMiB")
+    return {
+        "array_name": array_name,
+        "vendor": "hpe",
+        "volume_name": name,
+        "size": int(size_mib * MIB),
+        "used": int(usr_used * MIB),
+        "serial": str(v.get("wwn", "")),
+        "created": _created_iso(v),
+        "data_reduction": v.get("compressionRatio", 1.0),
+        # snapshot SPACE in bytes, like every other vendor's `snapshots` column
+        "snapshots": int(snap_mib * MIB) if isinstance(snap_mib, (int, float)) else None,
+        "hosts": [],
+        "host_groups": [],
+        "last_updated": now,
+    }
 
 
 @CollectorRegistry.register("hpe", "volumes")
@@ -53,25 +96,9 @@ class HPEVolumesCollector(BaseCollector):
         vol_data = self.client.get("volumes")
         if vol_data and vol_data.get("members"):
             for v in vol_data["members"]:
-                name = v.get("name", "")
-                if not name:
-                    continue
-                size_mib = v.get("sizeMiB", 0)
-                usr_used = v.get("userSpace", {}).get("usedMiB", 0)
-                data["volumes"][name] = {
-                    "array_name": self.array_name,
-                    "vendor": "hpe",
-                    "volume_name": name,
-                    "size": int(size_mib * 1048576),  # MiB → bytes
-                    "used": int(usr_used * 1048576),
-                    "serial": str(v.get("wwn", "")),
-                    "created": v.get("creationTimeSec", ""),
-                    "data_reduction": v.get("compressionRatio", 1.0),
-                    "snapshots": v.get("snapshotSpace", {}).get("usedMiB", 0),
-                    "hosts": [],
-                    "host_groups": [],
-                    "last_updated": now,
-                }
+                vol = volume_row(v, self.array_name, now)
+                if vol:
+                    data["volumes"][vol["volume_name"]] = vol
 
         # VLUNs — map volumes to hosts
         vlun_data = self.client.get("vluns")
@@ -186,6 +213,7 @@ class HPEVolumesCollector(BaseCollector):
                     vol_params = [
                         (v["array_name"], "hpe", v["volume_name"],
                          v["size"], v["used"], v.get("data_reduction", 1),
+                         v.get("snapshots"), v.get("created"),
                          v.get("serial"), json.dumps(v.get("hosts", [])),
                          json.dumps(v.get("host_groups", [])))
                         for v in volumes.values()
@@ -193,8 +221,8 @@ class HPEVolumesCollector(BaseCollector):
                     cursor.executemany(
                         f"""INSERT INTO {SCHEMA}.volumes_cache (
                             array_name, vendor, volume_name, size, used,
-                            data_reduction, serial, hosts, host_groups
-                        ) VALUES (?,?,?,?,?,?,?,?,?)""",
+                            data_reduction, snapshots, created, serial, hosts, host_groups
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                         vol_params,
                     )
 

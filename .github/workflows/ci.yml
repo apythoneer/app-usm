@@ -32,19 +32,14 @@ jobs:
           python-version: "3.11"
       - name: Syntax check (compileall)
         run: python -m compileall -q backend/app backend/scripts
-      - name: Postgres translation rules (no database needed)
+      - name: Unit tests (no database or arrays needed)
         working-directory: backend
         run: |
           pip install -q "pydantic>=2.5" "pydantic-settings>=2.1" "$(grep '^sqlglot' requirements.txt)"
-          python tests/test_pg_compat.py
-          python tests/test_collector_zones.py
-          python tests/test_save_retry.py
-          python tests/test_fleet_scope.py
-      - name: Admin token on writes + webhook hygiene (no database needed)
-        working-directory: backend
-        run: |
           pip install -q "$(grep '^fastapi' requirements.txt)" "$(grep '^requests' requirements.txt)" httpx
-          python tests/test_admin_token.py
+          # Every tests/test_*.py is a standalone script (Postgres translation rules,
+          # collector routing/parsing/status, admin token, ...): run them all.
+          for t in tests/test_*.py; do echo "== $t"; python "$t" || exit 1; done
 
   frontend-check:
     runs-on: ubuntu-latest
