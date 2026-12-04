@@ -58,6 +58,8 @@ services:
       - PURE_CRED_KEY=PureStorage
       # JWT auth (not enforced yet — set a real value before Phase 3)
       - SECRET_KEY=${SECRET_KEY:-CHANGE_ME_BEFORE_PRODUCTION}
+      # Admin token for write actions (docs/admin-token.md). Unset = writes refused (503).
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       # External partner read-only API (/api/ext/v1). JSON list of
       # {name, key_sha256, scopes}; empty => surface disabled. Mint entries with
       # backend/scripts/gen_external_key.py. Only hashes are stored here.
@@ -149,6 +151,8 @@ services:
       - SQL_CRED_KEY=SQLServerDB
       - PURE_CRED_KEY=PureStorage
       - SECRET_KEY=${SECRET_KEY:-CHANGE_ME_BEFORE_PRODUCTION}
+      # Admin token for write actions (docs/admin-token.md). Unset = writes refused (503).
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       # External partner read-only API (/api/ext/v1). JSON list of
       # {name, key_sha256, scopes}; empty => surface disabled. Mint entries with
       # backend/scripts/gen_external_key.py. Only hashes are stored here.

@@ -13,7 +13,10 @@ Flow-expected keys (do not rename without updating the Power Automate flow):
 
 import json
 import logging
+import threading
+import time
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 import requests
 from typing import Optional
@@ -22,6 +25,80 @@ from app.core.config import get_settings
 
 logger = logging.getLogger("usm.notification")
 settings = get_settings()
+
+
+# ---------------------------------------------------------------------------
+# Teams webhook URL — read at send time (app_settings, short cache)
+# ---------------------------------------------------------------------------
+# The URL is saved from Settings -> Notifications into app_settings
+# ('teams_webhook_url'). It used to be read once at startup, so a saved URL never
+# reached the collector until it restarted. Now every send reads it through a
+# 60s cache, like the Datadog paging runtime toggle. A row holding "" means
+# Teams is disabled; no row falls back to the TEAMS_WEBHOOK_URL env value.
+#
+# The URL carries its own credential (the Power Automate `sig=` query value), so
+# it is never logged or returned by the API — see mask_webhook_url().
+_WEBHOOK_TTL_S = 60.0
+_webhook_lock = threading.Lock()
+_webhook_url: Optional[str] = None   # None = not loaded yet
+_webhook_loaded_at = 0.0
+
+
+def teams_webhook_url(max_age: float = _WEBHOOK_TTL_S) -> str:
+    """Current Teams webhook URL ('' = disabled), cached for `max_age` seconds.
+
+    Also keeps settings.teams_webhook_url in sync, because several collectors
+    check that attribute before sending."""
+    global _webhook_url, _webhook_loaded_at
+    now = time.monotonic()
+    with _webhook_lock:
+        if _webhook_url is not None and now - _webhook_loaded_at < max_age:
+            return _webhook_url
+        previous = _webhook_url
+    from app.api.v1.settings import _db_get_setting  # lazy: avoids an import cycle
+    raw = _db_get_setting("teams_webhook_url")
+    if raw is not None:
+        url = raw.strip()
+    elif previous is not None:
+        url = previous            # no row, or the DB blipped: keep what we had
+    else:
+        url = (settings.teams_webhook_url or "").strip()
+    with _webhook_lock:
+        _webhook_url, _webhook_loaded_at = url, time.monotonic()
+    settings.teams_webhook_url = url
+    return url
+
+
+def set_teams_webhook_url_cache(url: str) -> None:
+    """Record a just-saved URL in this process (no DB read needed)."""
+    global _webhook_url, _webhook_loaded_at
+    url = (url or "").strip()
+    with _webhook_lock:
+        _webhook_url, _webhook_loaded_at = url, time.monotonic()
+    settings.teams_webhook_url = url
+
+
+def refresh_teams_webhook_url() -> None:
+    """Scheduler job (collector): re-read the URL so collector gates see changes."""
+    try:
+        teams_webhook_url(max_age=0)
+    except Exception as e:
+        logger.warning(f"Teams webhook refresh failed ({type(e).__name__})")
+
+
+def mask_webhook_url(url: str) -> str:
+    """A safe hint for a webhook URL: host + last 4 characters, never the path/sig."""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    try:
+        host = urlsplit(url).hostname or ""
+    except Exception:
+        host = ""
+    tail = url[-4:] if len(url) >= 16 else ""
+    if host and tail:
+        return f"{host}/…{tail}"
+    return host or "configured"
 
 
 def severity_enabled(severity: str) -> bool:
@@ -35,13 +112,17 @@ def severity_enabled(severity: str) -> bool:
 
 
 def _post(url: str, payload: dict) -> bool:
+    # Never log the exception text: requests puts the full URL (with its sig=
+    # credential) into HTTPError/ConnectionError messages. Status or type only.
     try:
         resp = requests.post(url, json=payload, timeout=10)
-        resp.raise_for_status()
-        return True
     except Exception as e:
-        logger.error(f"Teams POST failed: {e}")
+        logger.error(f"Teams POST failed ({type(e).__name__})")
         return False
+    if resp.status_code >= 400:
+        logger.error(f"Teams POST failed (HTTP {resp.status_code})")
+        return False
+    return True
 
 
 def send_teams_alert(
@@ -58,8 +139,13 @@ def send_teams_alert(
 
     Posts a FLAT JSON body matching the Power Automate flow's trigger schema.
     The flow renders its own Adaptive Card from these keys.
+
+    The URL is read at send time (teams_webhook_url(), 60s cache). `webhook_url`
+    is kept for existing callers, which pass the startup value of
+    settings.teams_webhook_url; the runtime value wins so a URL saved or cleared
+    in Settings takes effect without a restart.
     """
-    url = webhook_url or settings.teams_webhook_url
+    url = teams_webhook_url()
     if not url:
         logger.debug("Teams webhook not configured, skipping notification")
         return False
@@ -85,7 +171,7 @@ def send_teams_message(title: str, message: str, severity: str = "info") -> bool
 
     Mapped onto the same flat flow schema so the flow's card renders it.
     """
-    url = settings.teams_webhook_url
+    url = teams_webhook_url()
     if not url:
         return False
     payload = {

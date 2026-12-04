@@ -125,7 +125,9 @@ def run(args):
         if args.writes:
             print("\n-- write paths (Postgres test DB)")
             checks = [
-                ("PUT settings (UPDATE-then-INSERT)", lambda: client.put("/api/v1/settings/notifications", json={"teams_webhook_url": "https://example.invalid/hook"})),
+                # Admin writes need the admin token (app/core/auth.py): export ADMIN_TOKEN.
+                ("PUT settings (UPDATE-then-INSERT)", lambda: client.put("/api/v1/settings/notifications", json={"teams_webhook_url": "https://example.invalid/hook"},
+                                                                         headers={"Authorization": f"Bearer {os.environ.get('ADMIN_TOKEN', '')}"})),
                 ("chat (vetted intent)", lambda: client.post("/api/v1/chat", json={"message": "which array is growing the most?"})),
                 ("chat (alerts intent)", lambda: client.post("/api/v1/chat", json={"message": "show me open critical alerts"})),
             ]

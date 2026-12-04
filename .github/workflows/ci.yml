@@ -39,6 +39,11 @@ jobs:
           python tests/test_pg_compat.py
           python tests/test_collector_zones.py
           python tests/test_save_retry.py
+      - name: Admin token on writes + webhook hygiene (no database needed)
+        working-directory: backend
+        run: |
+          pip install -q "$(grep '^fastapi' requirements.txt)" "$(grep '^requests' requirements.txt)" httpx
+          python tests/test_admin_token.py
 
   frontend-check:
     runs-on: ubuntu-latest

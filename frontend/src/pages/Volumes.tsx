@@ -8,6 +8,8 @@ import { arraysApi } from '@/api/arrays'
 import { volumesApi } from '@/api/volumes'
 import type { ArraySummary, Volume } from '@/api/types'
 import { formatBytes, formatReduction } from '@/utils/formatters'
+import toast from 'react-hot-toast'
+import { apiErrorMessage } from '@/api/client'
 
 const PAGE_SIZE = 50
 
@@ -160,6 +162,7 @@ function NotesCell({ volume }: { volume: Volume }) {
       qc.invalidateQueries({ queryKey: ['volumes'] })
       setEditing(false)
     },
+    onError: (e) => toast.error(`Note not saved: ${apiErrorMessage(e)}`),
   })
 
   function startEdit() {

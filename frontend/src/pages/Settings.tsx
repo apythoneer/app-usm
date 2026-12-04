@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, X, RefreshCw, Play, Pause, RotateCw, Plus, Trash2, Zap, Pencil, Search } from 'lucide-react'
-import { apiClient } from '@/api/client'
+import toast from 'react-hot-toast'
+import { apiClient, apiErrorMessage } from '@/api/client'
 import { settingsApi, managedArraysApi } from '@/api/settings'
 import type { SeverityRule } from '@/api/settings'
 import { severityBg } from '@/utils/formatters'
@@ -98,6 +99,7 @@ function DatadogPagingCard() {
   const { mutate: toggle, isPending } = useMutation({
     mutationFn: (enabled: boolean) => settingsApi.setDatadogPaging(enabled),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['datadog-paging'] }),
+    onError: (e) => toast.error(`Datadog paging not changed: ${apiErrorMessage(e)}`),
   })
 
   const configured = data?.integration_configured
@@ -161,12 +163,15 @@ function SeverityOverridesCard() {
   const [dirty, setDirty] = useState(false)
   const [draft, setDraft] = useState<SeverityRule>(EMPTY_RULE)
   const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   useEffect(() => { if (data?.rules && !dirty) setRules(data.rules) }, [data, dirty])
 
   const { mutate: save, isPending } = useMutation({
     mutationFn: () => settingsApi.setSeverityOverrides(rules),
+    onMutate: () => setSaveError(null),
     onSuccess: () => { setDirty(false); setSaved(true); setTimeout(() => setSaved(false), 2500); qc.invalidateQueries({ queryKey: ['severity-overrides'] }) },
+    onError: (e) => setSaveError(apiErrorMessage(e, 'Save failed')),
   })
 
   function addRule() {
@@ -232,6 +237,7 @@ function SeverityOverridesCard() {
         </button>
         {saved && <span className="text-xs text-green-400">Rules saved.</span>}
       </div>
+      {saveError && <Toast msg={saveError} ok={false} />}
     </div>
   )
 }
@@ -239,56 +245,93 @@ function SeverityOverridesCard() {
 // ── Notifications tab ─────────────────────────────────────────────────────────
 
 function NotificationsTab({ settings }: { settings: any }) {
-  const [url, setUrl] = useState(settings?.teams_webhook_url ?? '')
+  const qc = useQueryClient()
+  // The API never returns the saved URL (its sig= is a credential): only whether
+  // one is configured and a masked hint. The input is for a NEW URL only.
+  const configured = !!settings?.teams_webhook_configured
+  const hint: string = settings?.teams_webhook_hint ?? ''
+  const [url, setUrl] = useState('')
   const [saveMsg, setSaveMsg] = useState<{ msg: string; ok: boolean } | null>(null)
   const [testMsg, setTestMsg] = useState<{ msg: string; ok: boolean } | null>(null)
+  const dirty = url.trim() !== ''
 
   const { mutate: saveUrl, isPending: saving } = useMutation({
-    mutationFn: () => settingsApi.updateNotifications(url),
-    onSuccess: () => setSaveMsg({ msg: 'Webhook URL saved.', ok: true }),
-    onError: () => setSaveMsg({ msg: 'Save failed', ok: false }),
+    mutationFn: (value: string) => settingsApi.updateNotifications(value),
+    onMutate: () => { setSaveMsg(null); setTestMsg(null) },
+    onSuccess: (_, value) => {
+      setUrl('')
+      setSaveMsg({ msg: value ? 'Webhook URL saved. Collectors use it within a minute.' : 'Teams notifications disabled.', ok: true })
+      qc.invalidateQueries({ queryKey: ['settings'] })
+    },
+    onError: (e) => setSaveMsg({ msg: apiErrorMessage(e, 'Save failed'), ok: false }),
   })
 
   const { mutate: testWebhook, isPending: testing } = useMutation({
     mutationFn: () => settingsApi.testNotifications(),
+    onMutate: () => setTestMsg(null),
     onSuccess: () => setTestMsg({ msg: 'Test message sent to Teams!', ok: true }),
-    onError: (e: any) => setTestMsg({ msg: e?.response?.data?.detail || 'Test failed', ok: false }),
+    onError: (e) => setTestMsg({ msg: apiErrorMessage(e, 'Test failed'), ok: false }),
   })
 
   return (
     <div className="space-y-4">
       <div className="card space-y-4">
         <h3 className="text-sm font-semibold text-gray-300">Microsoft Teams Webhook</h3>
+        <div className="flex items-center justify-between text-sm border-b border-gray-800 pb-2">
+          <span className="text-gray-500">Current webhook</span>
+          {configured ? (
+            <span className="text-green-400 font-mono text-xs" title="Only the host and last 4 characters are shown">
+              Configured · {hint || 'hidden'}
+            </span>
+          ) : (
+            <span className="text-gray-400 text-xs">Not configured (Teams notifications off)</span>
+          )}
+        </div>
         <div className="space-y-2">
-          <label className="text-xs text-gray-500">Webhook URL (Power Automate or Incoming Webhook)</label>
+          <label className="text-xs text-gray-500">
+            {configured ? 'Replace with a new webhook URL' : 'Webhook URL'} (Power Automate or Incoming Webhook)
+          </label>
           <input
             type="url"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://prod-xx.westus.logic.azure.com/..."
+            autoComplete="off"
+            spellCheck={false}
             className="w-full bg-gray-800 border border-gray-700 text-sm text-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:border-brand-500"
           />
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
-            onClick={() => saveUrl()}
-            disabled={saving}
+            onClick={() => saveUrl(url.trim())}
+            disabled={saving || !dirty}
             className="px-4 py-1.5 text-sm bg-brand-600 hover:bg-brand-700 text-white rounded-lg disabled:opacity-50"
           >
             {saving ? 'Saving…' : 'Save'}
           </button>
           <button
             onClick={() => testWebhook()}
-            disabled={testing || !url}
+            disabled={testing || dirty || !configured}
+            title={dirty ? 'Save the new URL first: the test uses the saved webhook' : !configured ? 'No webhook configured' : 'Send a test message to the saved webhook'}
             className="px-4 py-1.5 text-sm bg-gray-700 hover:bg-gray-600 text-gray-200 rounded-lg disabled:opacity-50"
           >
             {testing ? 'Sending…' : 'Send Test Message'}
           </button>
+          {configured && (
+            <button
+              onClick={() => { if (window.confirm('Remove the Teams webhook? Teams notifications stop until a new URL is saved.')) saveUrl('') }}
+              disabled={saving}
+              className="px-4 py-1.5 text-sm text-gray-400 hover:text-red-400 rounded-lg disabled:opacity-50"
+            >
+              Remove
+            </button>
+          )}
         </div>
+        {dirty && <p className="text-xs text-amber-400">Unsaved URL. Save it before sending a test.</p>}
         {saveMsg && <Toast {...saveMsg} />}
         {testMsg && <Toast {...testMsg} />}
         <p className="text-xs text-gray-600">
-          Webhook URL is persisted to the database and survives container restarts.
+          Saved to the database; collectors pick up a change within a minute, no restart. The full URL is never shown again.
         </p>
       </div>
 
@@ -310,8 +353,8 @@ function CollectionTab({ settings, scheduler }: { settings: any; scheduler: any 
     mutationFn: ({ jobId, seconds }: { jobId: string; seconds: number }) =>
       settingsApi.updateJobInterval(jobId, seconds),
     onSuccess: (_, { jobId }) => setMsgs((m) => ({ ...m, [jobId]: { msg: 'Updated', ok: true } })),
-    onError: (e: any, { jobId }) =>
-      setMsgs((m) => ({ ...m, [jobId]: { msg: e?.response?.data?.detail || 'Failed', ok: false } })),
+    onError: (e, { jobId }) =>
+      setMsgs((m) => ({ ...m, [jobId]: { msg: apiErrorMessage(e, 'Failed'), ok: false } })),
   })
 
   function save(jobId: string, val: string) {
@@ -424,10 +467,10 @@ function SchedulerTab({ scheduler, refetchScheduler }: { scheduler: any; refetch
       await apiClient.post(`/scheduler/jobs/${encodeURIComponent(jobId)}/${action}`)
       setActionMsg(`${jobId} → ${action} OK`)
       refetchScheduler()
-    } catch {
-      setActionMsg(`${jobId} → ${action} FAILED`)
+    } catch (e) {
+      setActionMsg(`${jobId} → ${action} FAILED: ${apiErrorMessage(e)}`)
     }
-    setTimeout(() => setActionMsg(null), 3000)
+    setTimeout(() => setActionMsg(null), 6000)
   }
 
   return (
@@ -528,7 +571,7 @@ function AddArrayModal({ onClose, onAdded }: { onClose: () => void; onAdded: () 
         // verify is optional, array was still added
       }
     } catch (e: any) {
-      setError(e?.response?.data?.detail || 'Failed to add array')
+      setError(apiErrorMessage(e, 'Failed to add array'))
     } finally {
       setSaving(false)
     }
@@ -682,6 +725,7 @@ function ArraysTab() {
     mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
       managedArraysApi.update(name, { enabled }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['managed-arrays'] }),
+    onError: (e, { name }) => toast.error(`${name} not changed: ${apiErrorMessage(e)}`),
   })
 
   const { mutate: deleteArray } = useMutation({
@@ -690,6 +734,7 @@ function ArraysTab() {
       qc.invalidateQueries({ queryKey: ['managed-arrays'] })
       setDeleteConfirm(null)
     },
+    onError: (e, name) => toast.error(`${name} not deleted: ${apiErrorMessage(e)}`),
   })
 
   async function handleVerify(name: string) {
@@ -698,8 +743,8 @@ function ArraysTab() {
     try {
       const r = await managedArraysApi.verify(name)
       setVerifyResult(r)
-    } catch {
-      setVerifyResult({ array_name: name, keepass_ok: false, connectivity_ok: false, error: 'Request failed' })
+    } catch (e) {
+      setVerifyResult({ array_name: name, keepass_ok: false, connectivity_ok: false, error: apiErrorMessage(e) })
     } finally {
       setVerifying(null)
     }
@@ -735,7 +780,7 @@ function ArraysTab() {
                   alert(`CMS Sync Complete\n\nNew: ${d.added ?? 0}\nUpdated: ${d.updated ?? 0}\nSkipped: ${d.skipped ?? 0}\nTotal in CMS: ${d.total_in_dim ?? '?'}`)
                   qc.invalidateQueries({ queryKey: ['managed-arrays'] })
                 } catch (e: any) {
-                  alert('Sync failed: ' + (e?.response?.data?.detail || e.message))
+                  alert('Sync failed: ' + apiErrorMessage(e))
                 }
               }}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs border border-gray-600 text-gray-300 hover:bg-gray-800 rounded-lg"
@@ -914,6 +959,7 @@ function EditArrayModal({ arr, onClose, onSaved }: { arr: ManagedArray; onClose:
   const [fqdn, setFqdn] = useState(arr.array_fqdn || '')
   const [groupLabel, setGroupLabel] = useState(arr.group_label || '')
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const [kpFilter, setKpFilter] = useState('')
 
   const { data: kpData } = useQuery({
@@ -937,6 +983,7 @@ function EditArrayModal({ arr, onClose, onSaved }: { arr: ManagedArray; onClose:
 
   async function handleSave() {
     setSaving(true)
+    setSaveError(null)
     try {
       await managedArraysApi.update(arr.array_name, {
         cred_key: credKey || undefined,
@@ -944,6 +991,8 @@ function EditArrayModal({ arr, onClose, onSaved }: { arr: ManagedArray; onClose:
         group_label: groupLabel || undefined,
       })
       onSaved()
+    } catch (e) {
+      setSaveError(apiErrorMessage(e, 'Save failed'))
     } finally {
       setSaving(false)
     }
@@ -1060,7 +1109,8 @@ function EditArrayModal({ arr, onClose, onSaved }: { arr: ManagedArray; onClose:
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 px-5 py-3 border-t border-gray-800">
+        <div className="flex justify-end items-center gap-2 px-5 py-3 border-t border-gray-800">
+          {saveError && <span className="mr-auto text-xs text-red-400">{saveError}</span>}
           <button onClick={onClose} className="px-3 py-1.5 text-xs text-gray-400 hover:text-white">Cancel</button>
           <button
             onClick={handleSave}

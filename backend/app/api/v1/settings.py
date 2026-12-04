@@ -30,7 +30,9 @@ class SettingsResponse(BaseModel):
     volumes_interval: int
     alerts_interval: int
     teams_webhook_configured: bool
-    teams_webhook_url: str
+    # Masked hint only (host + last 4 chars). The full URL embeds its own
+    # credential (the Power Automate sig=) and is never returned by the API.
+    teams_webhook_hint: str
     registered_vendors: list
     registered_collectors: dict
     capacity_alerts_enabled: bool
@@ -104,12 +106,12 @@ def _db_set_setting(key: str, value: str) -> None:
 
 def load_persisted_settings() -> None:
     """Load persisted settings from DB into the in-memory Settings object.
-    Called once at startup after init_database().
+    Called once at startup after init_database(). The Teams webhook is re-read at
+    send time afterwards (app.services.notification.teams_webhook_url, 60s cache).
     """
-    url = _db_get_setting("teams_webhook_url")
-    if url:
-        settings.teams_webhook_url = url
-        logger.info("Loaded teams_webhook_url from database")
+    from app.services.notification import teams_webhook_url
+    url = teams_webhook_url(max_age=0)
+    logger.info(f"Teams webhook: {'configured' if url else 'not configured (Teams disabled)'}")
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -117,7 +119,9 @@ def load_persisted_settings() -> None:
 @router.get("", response_model=SettingsResponse)
 async def get_app_settings():
     """Return current application settings."""
-    url = settings.teams_webhook_url or ""
+    from app.services.notification import teams_webhook_url, mask_webhook_url
+    # Fresh read: this worker may not be the one that handled the last save.
+    url = await run_in_threadpool(teams_webhook_url, 0)
     return SettingsResponse(
         app_name=settings.app_name,
         version=settings.app_version,
@@ -129,7 +133,7 @@ async def get_app_settings():
         volumes_interval=settings.volumes_interval,
         alerts_interval=settings.alerts_interval,
         teams_webhook_configured=bool(url),
-        teams_webhook_url=url,
+        teams_webhook_hint=mask_webhook_url(url),
         registered_vendors=CollectorRegistry.vendors(),
         registered_collectors=CollectorRegistry.summary(),
         capacity_alerts_enabled=settings.capacity_alerts_enabled,
@@ -152,23 +156,34 @@ async def trigger_capacity_alert_check():
 
 @router.put("/notifications")
 async def update_notifications(body: NotificationUpdate):
-    """Update Teams webhook URL — persisted to database."""
-    settings.teams_webhook_url = body.teams_webhook_url
-    await run_in_threadpool(_db_set_setting, "teams_webhook_url", body.teams_webhook_url)
-    return {"success": True, "teams_webhook_configured": bool(settings.teams_webhook_url)}
+    """Set the Teams webhook URL ("" disables Teams) — persisted to the database.
+
+    Collectors pick it up within ~60s (read at send time), no restart. The URL is
+    never echoed back or logged: it carries its own credential (sig=)."""
+    from app.services.notification import set_teams_webhook_url_cache, mask_webhook_url
+    url = (body.teams_webhook_url or "").strip()
+    if url and not url.lower().startswith("https://"):
+        raise HTTPException(status_code=400, detail="Webhook URL must start with https://")
+    await run_in_threadpool(_db_set_setting, "teams_webhook_url", url)
+    set_teams_webhook_url_cache(url)
+    logger.info(f"Teams webhook {'updated' if url else 'cleared (Teams disabled)'} via API")
+    return {"success": True, "teams_webhook_configured": bool(url),
+            "teams_webhook_hint": mask_webhook_url(url)}
 
 
 @router.post("/notifications/test")
 async def test_notifications():
-    """Send a test Teams message to verify the webhook."""
-    from app.services.notification import send_teams_message
+    """Send a test Teams message to the saved webhook."""
+    from app.services.notification import send_teams_message, teams_webhook_url
+    if not await run_in_threadpool(teams_webhook_url, 0):
+        raise HTTPException(status_code=400, detail="No Teams webhook is configured")
     ok = await run_in_threadpool(
         send_teams_message,
-        "USM v3 — Test Notification",
-        "This is a test message from Unified Storage Monitoring v3.",
+        "ORBITS — Test Notification",
+        "This is a test message from ORBITS (Settings → Notifications).",
     )
     if not ok:
-        raise HTTPException(status_code=400, detail="Teams notification failed — check webhook URL")
+        raise HTTPException(status_code=400, detail="Teams notification failed — check the webhook URL")
     return {"success": True}
 
 

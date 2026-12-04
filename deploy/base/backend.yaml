@@ -30,6 +30,10 @@ spec:
             - containerPort: 8000
           envFrom:
             - configMapRef: { name: usm-config }
+            # Secrets (ADMIN_TOKEN, SECRET_KEY) — docs/admin-token.md. Listed after the
+            # ConfigMap so a key set in both comes from the Secret. Optional: the pod
+            # still starts without it (admin writes then answer 503).
+            - secretRef: { name: usm-secrets, optional: true }
           env:
             - { name: RUN_SCHEDULER, value: "false" }
             - { name: API_WORKERS, value: "4" }
