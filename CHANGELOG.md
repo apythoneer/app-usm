@@ -453,7 +453,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   image index, which a bare request can't read) and is non-fatal, so it can't
   false-block a promotion whose images actually exist.
 - **Alerts: stable ids, one severity scale, no flapping; volume notes survive collection**
-  (PR pending).
+  (#131).
   - Oracle and Dell alert ids used Python's per-process `hash()`, so every pod restart re-inserted
     every open alert under a new id, resolved the old row and re-notified Teams. Both now use a
     stable md5 id (as Hitachi/StorageGRID do). On the first run an open row stored under the old
