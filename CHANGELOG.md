@@ -95,6 +95,19 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Changed
+- **Collector status tells the truth: ok / stale / failed, with the real reason** (#132).
+  - A run that fetched nothing new (metrics with no capacity, an empty volume list from a
+    partial collect, an alert fetch that failed) used to count as success. It is now **stale**:
+    stored data is kept as before, and `GET /collectors/status` reports `arrays_stale` and
+    `last_warnings` next to `arrays_success` (fresh data only) and `arrays_failed`.
+  - Failures say why: each client records a classified `last_error` — DNS did not resolve,
+    connection refused / timed out, TLS error, HTTP 401/403 (credentials), other HTTP status,
+    no KeePass entry — instead of "Authentication failed" or "Collection returned no data".
+    Crashed runs now list their exception in `last_errors` too.
+  - HPE: when the FQDN doesn't resolve or answer, the client falls back to the array's
+    management IP, then its name (the same fallback NetApp uses).
+  - Pure: the REST 2 session is logged out on disconnect (only the v1 session was), so runs
+    no longer leave sessions open on the array.
 - **Prod runs on AWS Postgres** (`stormart01p`), phase 4 of
   [docs/postgres-migration.md](docs/postgres-migration.md).
   - `deploy/overlays/prod/patch-postgres.yaml` and `deploy/overlays/azure-collector/patch-postgres.yaml`

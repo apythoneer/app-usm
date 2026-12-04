@@ -25,6 +25,61 @@ logger = logging.getLogger("usm.collectors")
 _VOLUME_SAVE_LOCK = threading.Lock()
 
 
+# ---------------------------------------------------------------------------
+# Honest failure reasons
+# ---------------------------------------------------------------------------
+# Vendor clients record WHY they failed in `client.last_error` using these helpers;
+# BaseCollector.run() reports that text instead of a blanket "Authentication failed"
+# (which a TCP timeout, a DNS failure, an HTTP 404 and a missing KeePass entry all
+# used to become).
+
+def describe_request_error(exc: BaseException, host: str = "") -> str:
+    """A requests/urllib3 exception -> a short, classified reason."""
+    where = f" ({host})" if host else ""
+    text = f"{type(exc).__name__} {exc!r} {exc}"
+    try:
+        import requests
+        if isinstance(exc, requests.exceptions.ConnectTimeout):
+            return f"connect timeout{where}"
+        if isinstance(exc, requests.exceptions.ReadTimeout):
+            return f"read timeout{where}"
+        if isinstance(exc, requests.exceptions.Timeout):
+            return f"timeout{where}"
+        if isinstance(exc, requests.exceptions.SSLError):
+            return f"TLS error{where}"
+        if isinstance(exc, requests.exceptions.ConnectionError):
+            if any(k in text for k in ("NameResolutionError", "gaierror", "Name or service not known",
+                                       "nodename nor servname", "getaddrinfo failed",
+                                       "Temporary failure in name resolution")):
+                return f"DNS did not resolve{where}"
+            if "Connection refused" in text or "ConnectionRefusedError" in text:
+                return f"connection refused{where}"
+            return f"host unreachable{where}"
+    except ImportError:
+        pass
+    return f"{type(exc).__name__}: {str(exc)[:120]}{where}"
+
+
+def describe_http_status(status: int, host: str = "", what: str = "") -> str:
+    """An unexpected HTTP status from an array -> a short reason."""
+    where = f" from {host}" if host else ""
+    if status in (401, 403):
+        return f"credentials rejected (HTTP {status}{where})"
+    return f"{what + ': ' if what else ''}HTTP {status}{where}"
+
+
+def describe_credential_error(exc: BaseException, key: str) -> str:
+    """A KeePass lookup failure -> 'no KeePass entry' vs 'KeePass unavailable'."""
+    text = str(exc)
+    if "404" in text or "Not Found" in text:
+        return f"no KeePass entry '{key}'"
+    return f"KeePass unavailable for '{key}': {text[:120]}"
+
+
+def missing_credentials(key: str) -> str:
+    return f"KeePass entry '{key}' has no username/password"
+
+
 class CollectorResult:
     """Standard result container returned by every collector."""
 
@@ -36,8 +91,21 @@ class CollectorResult:
         self.start_time: Optional[datetime] = None
         self.end_time: Optional[datetime] = None
         self.errors: List[str] = []
+        self.warnings: List[str] = []
         self.records_saved: int = 0
         self.data: Dict[str, Any] = {}
+
+    @property
+    def stale(self) -> bool:
+        """Ran without error but fetched nothing new (or only part of it), so the
+        stored data was kept as it was. Reported separately from success/failure."""
+        return self.success and bool(self.warnings)
+
+    @property
+    def status(self) -> str:
+        if not self.success:
+            return "failed"
+        return "stale" if self.warnings else "ok"
 
     @property
     def duration_seconds(self) -> float:
@@ -51,11 +119,13 @@ class CollectorResult:
             "vendor": self.vendor,
             "collector_type": self.collector_type,
             "success": self.success,
+            "status": self.status,
             "start_time": self.start_time.isoformat() if self.start_time else None,
             "end_time": self.end_time.isoformat() if self.end_time else None,
             "duration_seconds": self.duration_seconds,
             "records_saved": self.records_saved,
             "errors": self.errors,
+            "warnings": self.warnings,
         }
 
 
@@ -295,6 +365,38 @@ class BaseCollector(ABC):
             time.sleep(wait)
         return False
 
+    def _client_error(self) -> Optional[str]:
+        client = getattr(self, "client", None)
+        err = getattr(client, "last_error", None) if client is not None else None
+        return str(err) if err else None
+
+    def _failure_reason(self, default: str) -> str:
+        """The client's classified reason (timeout, DNS, HTTP 404, KeePass...) when
+        it recorded one, else `default`."""
+        return self._client_error() or default
+
+    def _stale_reasons(self, data: Dict[str, Any]) -> List[str]:
+        """Why a successful run still delivered no new data (the save kept what was
+        stored). Mirrors each collector type's data-preservation guard."""
+        if not isinstance(data, dict):
+            return []
+        why: List[str] = []
+        t = self.COLLECTOR_TYPE
+        if t == "metrics" and data.get("capacity_total") is None:
+            why.append("no capacity data this cycle; kept last-known metrics")
+        elif t == "volumes" and not data.get("volumes") and not data.get("hosts") \
+                and not data.get("complete"):
+            why.append("no volumes/hosts returned; kept existing inventory")
+        elif t == "alerts":
+            if data.get("fetch_ok") is False:
+                why.append("alert fetch failed; open alerts left unchanged")
+            elif data.get("ok_sources") is not None and data.get("all_sources_ok") is False:
+                why.append(f"only {', '.join(data['ok_sources']) or 'no'} alert sources answered")
+        err = self._client_error()
+        if why and err:
+            why[-1] += f" ({err})"
+        return why
+
     def run(self) -> CollectorResult:
         """Execute the full collection cycle. Called by the scheduler."""
         result = CollectorResult(self.array_name, self.VENDOR, self.COLLECTOR_TYPE)
@@ -304,7 +406,7 @@ class BaseCollector(ABC):
             self.logger.info(f"Starting {self.COLLECTOR_TYPE} collection")
 
             if not self.authenticate():
-                raise RuntimeError("Authentication failed")
+                raise RuntimeError(self._failure_reason("Authentication failed"))
 
             data = self.collect()
             if not data:
@@ -340,9 +442,14 @@ class BaseCollector(ABC):
                 self.logger.debug(f"SQLite cache write skipped: {ce}")
 
             result.success = True
-            self.logger.info(
-                f"Collection complete — {result.records_saved} records saved"
-            )
+            stale = self._stale_reasons(data)
+            if stale:
+                result.warnings.extend(stale)
+                self.logger.warning(f"Collection stale — {'; '.join(stale)}")
+            else:
+                self.logger.info(
+                    f"Collection complete — {result.records_saved} records saved"
+                )
 
         except Exception as e:
             msg = str(e)

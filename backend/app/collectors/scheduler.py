@@ -163,8 +163,18 @@ async def run_collector_job(vendor: str, collector_type: str):
     ]
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    success = sum(1 for r in results if isinstance(r, dict) and r.get("success"))
-    failed = len(results) - success
+    # Three outcomes per array: ok (fresh data saved), stale (ran, but fetched nothing
+    # new or only part of it, so stored data was kept — used to count as success),
+    # failed. arrays_success counts only ok.
+    def _status(r) -> str:
+        if not isinstance(r, dict) or not r.get("success"):
+            return "failed"
+        return "stale" if r.get("status") == "stale" or r.get("warnings") else "ok"
+
+    statuses = [_status(r) for r in results]
+    success = statuses.count("ok")
+    stale = statuses.count("stale")
+    failed = statuses.count("failed")
     duration = (datetime.now() - start).total_seconds()
 
     _job_status[job_key] = {
@@ -172,15 +182,22 @@ async def run_collector_job(vendor: str, collector_type: str):
         "duration_seconds": duration,
         "arrays_total": len(arrays),
         "arrays_success": success,
+        "arrays_stale": stale,
         "arrays_failed": failed,
         "last_errors": [
-            r.get("errors", []) for r in results
-            if isinstance(r, dict) and not r.get("success")
+            (r.get("errors") or ([r["error"]] if r.get("error") else []))
+            if isinstance(r, dict) else [str(r)]
+            for r, st in zip(results, statuses) if st == "failed"
+        ],
+        "last_warnings": [
+            {"array_name": r.get("array_name"), "warnings": r.get("warnings", [])}
+            for r, st in zip(results, statuses) if st == "stale"
         ],
     }
 
     logger.info(
-        f"[{job_key}] Complete — {success}/{len(arrays)} ok in {duration:.1f}s"
+        f"[{job_key}] Complete — {success}/{len(arrays)} ok, {stale} stale, "
+        f"{failed} failed in {duration:.1f}s"
     )
 
 
