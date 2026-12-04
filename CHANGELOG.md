@@ -30,6 +30,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
+- **One active-alert count everywhere.** (#133) The Dashboard, the Alerts page, the array table, Fleet
+  and the assistant now count an active alert once per array + event + component (the latest
+  firing; repeats show in Occurrences). NetApp stores every firing as its own row, so one array
+  showed 1,803 identical "cooling scan has not run" alerts. The Alerts page also leaves out
+  alerts on disabled arrays and on duplicate NetApp identities, as the Dashboard already did
+  (dev: 11,772 listed vs 6,500 on the Dashboard; both now 1,306). Resolved and All still list
+  every row.
+- **Stale / never-collected tags moved off the array lists.** (#133) The Dashboard and Fleet rows no
+  longer carry the tags; the array's details (double-click) show a Data line instead.
 - **Postgres gaps and slow queries** (#129; dev and prod on `stormart01p`).
   - Translator (`app/db/pg_compat.py`): `UPDATE/DELETE TOP (n)` become a `ctid … LIMIT n`
     subquery, so NetApp alerts auto-resolve again (15.7k were stuck open on dev) and the

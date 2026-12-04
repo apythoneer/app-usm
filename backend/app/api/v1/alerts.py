@@ -10,6 +10,7 @@ from app.db.session import get_db_cursor, rows_to_dicts
 from app.schemas.alert import AlertSchema
 from app.core.config import get_settings
 from app.core.timefmt import iso_utc
+from app.services import fleet_scope
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 settings = get_settings()
@@ -41,8 +42,11 @@ def _fetch_alerts(
     if array_name:
         where.append("LOWER(m.array_name) = LOWER(?)")
         params.append(array_name)
-    if severity:
-        where.append("LOWER(m.severity) = LOWER(?)")
+    # Severity is applied after collapsing in the Active view (below), so a problem
+    # counts under the severity of its latest firing, exactly as on the Dashboard.
+    sev_filter = "LOWER(m.severity) = LOWER(?)" if severity else None
+    if sev_filter and resolved is not False:
+        where.append(sev_filter)
         params.append(severity)
     if vendor:
         where.append("LOWER(m.vendor) = LOWER(?)")
@@ -51,7 +55,21 @@ def _fetch_alerts(
         where.append("m.resolved = ?")
         params.append(1 if resolved else 0)
 
+    # Same scope as the Dashboard: alerts on disabled arrays and on duplicate
+    # identities of one cluster (a NetApp reached as cluster-mgmt + each node) are
+    # not listed. An explicit array_name filter shows that array regardless.
+    if not array_name:
+        excluded = sorted({n.lower() for n in fleet_scope.load_scope().excluded if n})
+        if excluded:
+            where.append(f"LOWER(m.array_name) NOT IN ({', '.join('?' * len(excluded))})")
+            params.extend(excluded)
+
     where_clause = " WHERE " + " AND ".join(where)
+
+    # Active view: one row per open problem (array + event + component) — the
+    # latest firing; repeats show in Occurrences. Matches the Dashboard count
+    # (fleet_scope.open_alert_groups_sql). Resolved / All list every row (history).
+    collapse = resolved is False
 
     # Sorting
     direction = "DESC" if sort_dir.lower() == "desc" else "ASC"
@@ -63,8 +81,22 @@ def _fetch_alerts(
         order = "m.id DESC"
 
     # Total count
+    if collapse:
+        source = (
+            f"(SELECT m.*, ROW_NUMBER() OVER (PARTITION BY m.array_name, m.event, "
+            f"COALESCE(m.component_name, '') ORDER BY m.id DESC) AS grp_rn "
+            f"FROM {SCHEMA}.messages m WITH (NOLOCK){where_clause}) m"
+        )
+        outer_where = " WHERE m.grp_rn = 1"
+        if sev_filter:
+            outer_where += f" AND {sev_filter}"
+            params.append(severity)
+    else:
+        source = f"{SCHEMA}.messages m WITH (NOLOCK)"
+        outer_where = where_clause
+
     with get_db_cursor() as cursor:
-        cursor.execute(f"SELECT COUNT(*) FROM {SCHEMA}.messages m WITH (NOLOCK){where_clause}", params)
+        cursor.execute(f"SELECT COUNT(*) FROM {source}{outer_where}", params)
         total = cursor.fetchone()[0]
 
     # Paginated data. event_occurrences = unified "how many times this event
@@ -77,13 +109,13 @@ def _fetch_alerts(
     # event_occurrences or paging deep took ~30 s and hit the statement timeout.
     sql = (
         f"SELECT m.*, eo.event_occurrences "
-        f"FROM {SCHEMA}.messages m WITH (NOLOCK) "
+        f"FROM {source} "
         f"LEFT JOIN ("
         f"  SELECT array_name, event, SUM(occurrence_count) AS event_occurrences "
         f"  FROM {SCHEMA}.messages WITH (NOLOCK) WHERE suppressed = 0 "
         f"  GROUP BY array_name, event"
         f") eo ON eo.array_name = m.array_name AND eo.event = m.event"
-        f"{where_clause} "
+        f"{outer_where} "
         f"ORDER BY {order} OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
     )
     with get_db_cursor() as cursor:
