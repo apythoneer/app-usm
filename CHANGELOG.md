@@ -95,7 +95,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Changed
-- **Collector status tells the truth: ok / stale / failed, with the real reason** (PR pending).
+- **Collector status tells the truth: ok / stale / failed, with the real reason** (#132).
   - A run that fetched nothing new (metrics with no capacity, an empty volume list from a
     partial collect, an alert fetch that failed) used to count as success. It is now **stale**:
     stored data is kept as before, and `GET /collectors/status` reports `arrays_stale` and
