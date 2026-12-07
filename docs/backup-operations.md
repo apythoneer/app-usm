@@ -170,3 +170,4 @@ the PVC is the living source of truth. A stale seed fails hard (401 on report �
 | #99 | backup-ops → **live** data, moved to prod behind ingress |
 | #100 | Deploy verify fix (`kubectl exec -i` — the no-op check) |
 | #135 | PJ's v2 script: Datadog failure events only for jobs started in the last 24 h |
+| #136 | PJ's v3 script: resolution events `alert_type: success` + `check:` tag |
