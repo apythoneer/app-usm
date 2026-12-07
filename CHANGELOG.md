@@ -30,6 +30,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
+- **Backup resolutions show as resolved in Datadog.** (#PR) cvlt-backup-summary now runs
+  PJ's v3 script: "Backup Resolved" events are sent as `alert_type: success` (was `info`)
+  and carry a `check:<client:agent:instance:backupset:subclient>` tag, so they match the
+  failure event for the same backup. Failure events are unchanged.
 - **Backup failures: Datadog events only for jobs from the last 24 hours.** (#135)
   cvlt-backup-summary now runs PJ's v2 script: `send_failure_events()` only considers jobs
   that started in the last 24 hours, instead of the whole job history. In prod this cuts

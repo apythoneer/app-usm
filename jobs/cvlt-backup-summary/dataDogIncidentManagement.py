@@ -569,10 +569,11 @@ def send_resolution_events():
                 f"[{row['job_status']}]",
 
             "tags": [
-                f"previousEvent:{row['dd_id']}"
+                f"previousEvent:{row['dd_id']}",
+                f"check:{row['check_name']}",                
             ],
 
-            "alert_type": "info"
+            "alert_type": "success"
         }
 
         response = requests.post(
