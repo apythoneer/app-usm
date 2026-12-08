@@ -69,6 +69,27 @@ jobs:
             fi
           done
 
+      - name: Admin token Secret (usm-secrets)
+        id: admin_token
+        env:
+          # Repo or `production` environment secret. Writes in the UI (Settings, array
+          # edits, Datadog paging) need it; without usm-secrets they are refused (503).
+          ORBITS_ADMIN_TOKEN: ${{ secrets.ORBITS_ADMIN_TOKEN }}
+        run: |
+          if [ -z "$ORBITS_ADMIN_TOKEN" ]; then
+            echo "::warning::ORBITS_ADMIN_TOKEN is not set: usm-secrets left as is. If it does not exist, writes in prod return 503 (docs/admin-token.md)."
+            exit 0
+          fi
+          before=$(kubectl -n "$NS" get secret usm-secrets -o jsonpath='{.data.ADMIN_TOKEN}' 2>/dev/null || true)
+          kubectl -n "$NS" create secret generic usm-secrets             --from-literal=ADMIN_TOKEN="$ORBITS_ADMIN_TOKEN"             --dry-run=client -o yaml | kubectl apply -f -
+          after=$(kubectl -n "$NS" get secret usm-secrets -o jsonpath='{.data.ADMIN_TOKEN}')
+          if [ "$before" != "$after" ]; then
+            echo "Admin token created/changed: backend and collector restart to pick it up."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Admin token unchanged."
+          fi
+
       - name: Apply manifests
         run: kubectl apply -k deploy/overlays/prod
 
@@ -77,6 +98,10 @@ jobs:
           kubectl -n "$NS" set image deployment/usm-backend  backend=ghcr.io/apythoneer/usm-backend:$SHA
           kubectl -n "$NS" set image deployment/usm-collector collector=ghcr.io/apythoneer/usm-backend:$SHA
           kubectl -n "$NS" set image deployment/usm-frontend  frontend=ghcr.io/apythoneer/usm-frontend:$SHA
+          if [ "${{ steps.admin_token.outputs.changed }}" = "true" ]; then
+            # Same SHA as before = no new pods from set image; restart so envFrom re-reads the Secret.
+            kubectl -n "$NS" rollout restart deployment/usm-backend deployment/usm-collector
+          fi
           kubectl -n "$NS" rollout status deployment/usm-backend  --timeout=180s
           kubectl -n "$NS" rollout status deployment/usm-collector --timeout=180s
           kubectl -n "$NS" rollout status deployment/usm-frontend  --timeout=120s

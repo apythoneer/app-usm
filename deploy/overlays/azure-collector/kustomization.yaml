@@ -25,6 +25,8 @@ patches:
   - path: patch-collector.yaml
   # Same Postgres target as prod EKS (overlays/prod/patch-postgres.yaml).
   - path: patch-postgres.yaml
+  # Datadog paging for the Azure arrays (switch + scope shared via the database).
+  - path: patch-datadog.yaml
   # strip the AWS-only tiers — collector-only on Azure
   - target: { kind: Deployment, name: usm-backend }
     patch: |

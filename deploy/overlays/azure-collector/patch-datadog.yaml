@@ -1,0 +1,13 @@
+# Datadog paging is ON for the AKS collector, as in overlays/prod/patch-datadog.yaml
+# (off in dev). It pages for the Azure arrays it collects. The on/off switch, the
+# paging scope (vendor x DC/CSP, severities, mute rules) and severity overrides are set
+# in the UI (Settings -> Datadog) and reach this collector through the database.
+# API key: Password of the KeePass entry named by DATADOG_CRED_KEY (default "Datadog"),
+# read here from the on-prem KeePass broker (KEEPASS_URL in patch-collector.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: usm-config
+data:
+  DATADOG_ENABLED: "true"
+  DATADOG_ENV: "production"

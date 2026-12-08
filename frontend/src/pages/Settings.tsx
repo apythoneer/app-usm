@@ -4,14 +4,14 @@ import { Check, X, RefreshCw, Play, Pause, RotateCw, Plus, Trash2, Zap, Pencil, 
 import toast from 'react-hot-toast'
 import { apiClient, apiErrorMessage } from '@/api/client'
 import { settingsApi, managedArraysApi } from '@/api/settings'
-import type { SeverityRule } from '@/api/settings'
+import type { SeverityRule, MuteRule, PagingScope } from '@/api/settings'
 import { severityBg } from '@/utils/formatters'
 import type { DBTableInfo, ManagedArray, ArrayVerifyResult, Vendor } from '@/api/types'
 import LogsTab from '@/pages/Logs'
 
 // ── Tab nav ───────────────────────────────────────────────────────────────────
 
-const TABS = ['General', 'Arrays', 'Notifications', 'Collection', 'Database', 'Scheduler', 'Logs'] as const
+const TABS = ['General', 'Arrays', 'Notifications', 'Datadog', 'Collection', 'Database', 'Scheduler', 'Logs'] as const
 type Tab = typeof TABS[number]
 
 function TabNav({ active, setActive }: { active: Tab; setActive: (t: Tab) => void }) {
@@ -102,9 +102,18 @@ function DatadogPagingCard() {
     onError: (e) => toast.error(`Datadog paging not changed: ${apiErrorMessage(e)}`),
   })
 
+  const [check, setCheck] = useState<{ ok: boolean; detail: string } | null>(null)
+  const { mutate: validate, isPending: validating } = useMutation({
+    mutationFn: () => settingsApi.validateDatadog(),
+    onMutate: () => setCheck(null),
+    onSuccess: (r) => setCheck(r),
+    onError: (e) => setCheck({ ok: false, detail: apiErrorMessage(e, 'Check failed') }),
+  })
+
   const configured = data?.integration_configured
   const on = !!data?.runtime_enabled
   const active = !!data?.paging_active
+  const host = (data?.events_url || '').split('/')[2] || '—'
 
   return (
     <div className="card space-y-3">
@@ -129,7 +138,7 @@ function DatadogPagingCard() {
         <p className="text-xs text-gray-500">Loading…</p>
       ) : !configured ? (
         <p className="text-xs text-amber-400">
-          Datadog integration is not configured (DATADOG_ENABLED=false). The switch is disabled.
+          Datadog is off in this environment (DATADOG_ENABLED=false), so nothing is sent. The scope below can still be set up.
         </p>
       ) : (
         <div className="space-y-1 text-xs text-gray-500">
@@ -138,12 +147,245 @@ function DatadogPagingCard() {
               ? <span className="text-green-400 font-medium">ON — paging active</span>
               : <span className="text-gray-400 font-medium">OFF — not paging</span>}
           </p>
-          <p>Scope: alert groups <span className="text-gray-300 font-mono">{data?.notify_groups || 'all'}</span> (Teams is unaffected and always sends).</p>
+          <p>Sends to <span className="text-gray-300 font-mono">{host}</span> with tag <span className="text-gray-300 font-mono">env:{data?.env}</span>; API key from KeePass entry <span className="text-gray-300 font-mono">{data?.cred_key}</span>.</p>
           {on && data?.since && (
             <p>Paging alerts opened since <span className="text-gray-300">{new Date(data.since).toLocaleString()}</span> — enabling never backfills older alerts.</p>
           )}
-          <p className="text-gray-600">Persisted to the database; takes effect within ~a minute across the collector. Survives restarts.</p>
+          <p className="text-gray-600">What pages is set in Paging scope below. Teams is separate and unaffected. Changes reach the collectors within a minute, no redeploy.</p>
         </div>
+      )}
+
+      <div className="flex items-center gap-3 pt-1">
+        <button
+          onClick={() => validate()}
+          disabled={validating}
+          className="px-3 py-1.5 text-xs bg-gray-700 hover:bg-gray-600 text-gray-200 rounded-lg disabled:opacity-50"
+          title="Checks the API key with Datadog. Sends no event."
+        >
+          {validating ? 'Checking…' : 'Validate API key'}
+        </button>
+        {check && <Toast msg={check.detail} ok={check.ok} />}
+      </div>
+    </div>
+  )
+}
+
+// ── Datadog paging scope ──────────────────────────────────────────────────────
+
+const PAGE_SEVS = ['critical', 'warning'] as const
+const EMPTY_MUTE: MuteRule = { vendor: '', field: 'event', op: 'contains', value: '', enabled: true, note: '' }
+
+function locLabel(loc: string) {
+  return ({ 'Cloud-AWS': 'AWS', 'Cloud-AZU': 'Azure', 'Cloud-GCP': 'GCP' } as Record<string, string>)[loc] ?? loc
+}
+
+function DatadogScopeCard() {
+  const qc = useQueryClient()
+  const { data, isLoading } = useQuery({ queryKey: ['datadog-scope'], queryFn: () => settingsApi.getDatadogScope() })
+  const [scope, setScope] = useState<PagingScope>({ targets: [], severities: ['critical', 'warning'], mute: [] })
+  const [dirty, setDirty] = useState(false)
+  const [draft, setDraft] = useState<MuteRule>(EMPTY_MUTE)
+  const [msg, setMsg] = useState<{ msg: string; ok: boolean } | null>(null)
+
+  useEffect(() => { if (data?.scope && !dirty) setScope(data.scope) }, [data, dirty])
+
+  const { mutate: save, isPending } = useMutation({
+    mutationFn: () => settingsApi.setDatadogScope(scope),
+    onMutate: () => setMsg(null),
+    onSuccess: () => {
+      setDirty(false)
+      setMsg({ msg: 'Paging scope saved. Collectors apply it within a minute.', ok: true })
+      qc.invalidateQueries({ queryKey: ['datadog-scope'] })
+    },
+    onError: (e) => setMsg({ msg: apiErrorMessage(e, 'Save failed'), ok: false }),
+  })
+
+  const m = data?.matrix
+  const vendors = m?.vendors ?? []
+  const locations = m?.locations ?? []
+  const cells = m?.cells ?? {}
+  const selected = new Set(scope.targets)
+  const key = (v: string, l: string) => `${v}|${l}`
+  const has = (v: string, l: string) => !!cells[key(v, l)]
+
+  function update(next: Partial<PagingScope>) { setScope({ ...scope, ...next }); setDirty(true); setMsg(null) }
+  function setMany(keys: string[], on: boolean) {
+    const t = new Set(scope.targets)
+    keys.forEach((k) => (on ? t.add(k) : t.delete(k)))
+    update({ targets: [...t].sort() })
+  }
+  function toggleLine(keys: string[]) { setMany(keys, !keys.every((k) => selected.has(k))) }
+  function toggleSev(sv: string) {
+    const s2 = scope.severities.includes(sv) ? scope.severities.filter((x) => x !== sv) : [...scope.severities, sv]
+    update({ severities: s2 })
+  }
+  function addMute() {
+    if (!draft.value.trim()) return
+    update({ mute: [...scope.mute, { ...draft, value: draft.value.trim() }] })
+    setDraft({ ...EMPTY_MUTE, vendor: draft.vendor, field: draft.field, op: draft.op })
+  }
+
+  // Alerts active right now in the selected cells (for the chosen severities): a feel
+  // for the volume. Paging itself only covers alerts opened after the switch goes on.
+  const inScope = scope.targets.reduce((acc, k) => {
+    const c = cells[k]
+    if (!c) return acc
+    return acc + (scope.severities.includes('critical') ? c.critical : 0) + (scope.severities.includes('warning') ? c.warning : 0)
+  }, 0)
+  const pairsAvailable = Object.keys(cells).length
+
+  const inp = 'bg-gray-800 border border-gray-700 text-xs text-gray-200 rounded px-2 py-1 focus:outline-none focus:border-brand-500'
+  const dcs = locations.filter((l) => !l.startsWith('Cloud'))
+  const clouds = locations.filter((l) => l.startsWith('Cloud'))
+
+  return (
+    <div className="card space-y-4">
+      <div>
+        <h3 className="text-sm font-semibold text-gray-300">Paging scope</h3>
+        <p className="text-xs text-gray-500 mt-1">
+          Choose which vendors page Datadog in which data centre or cloud, at which severities. Anything not ticked stays in ORBITS (and Teams) and never pages.
+          {!data?.saved && !isLoading && <span className="text-amber-400"> Not saved yet: nothing pages until a scope is saved.</span>}
+        </p>
+      </div>
+
+      {isLoading ? (
+        <p className="text-xs text-gray-500">Loading…</p>
+      ) : (
+        <>
+          <div className="overflow-x-auto">
+            <table className="text-xs border-separate border-spacing-0">
+              <thead>
+                <tr className="text-gray-500">
+                  <th />
+                  {dcs.length > 0 && <th colSpan={dcs.length} className="pb-1 text-center font-medium border-b border-gray-800">Data centres</th>}
+                  {clouds.length > 0 && <th colSpan={clouds.length} className="pb-1 text-center font-medium border-b border-gray-800 pl-2">Cloud</th>}
+                </tr>
+                <tr className="text-gray-400">
+                  <th className="text-left pr-3 py-1.5 font-medium">Vendor</th>
+                  {locations.map((l) => {
+                    const keys = vendors.filter((v) => has(v, l)).map((v) => key(v, l))
+                    return (
+                      <th key={l} className="px-2 py-1.5 font-medium">
+                        <button onClick={() => toggleLine(keys)} disabled={!keys.length}
+                          className="hover:text-brand-400 disabled:opacity-40" title={`Toggle every vendor at ${l}`}>
+                          {locLabel(l)}
+                        </button>
+                      </th>
+                    )
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {vendors.map((v) => {
+                  const keys = locations.filter((l) => has(v, l)).map((l) => key(v, l))
+                  return (
+                    <tr key={v} className="border-t border-gray-800">
+                      <td className="pr-3 py-1.5">
+                        <button onClick={() => toggleLine(keys)} className="text-gray-300 capitalize hover:text-brand-400" title={`Toggle ${v} everywhere`}>{v}</button>
+                      </td>
+                      {locations.map((l) => {
+                        const c = cells[key(v, l)]
+                        if (!c) return <td key={l} className="px-2 py-1.5 text-center text-gray-700">—</td>
+                        const on = selected.has(key(v, l))
+                        return (
+                          <td key={l} className="px-2 py-1.5 text-center">
+                            <label className={`inline-flex flex-col items-center gap-0.5 cursor-pointer rounded px-1.5 py-1 ${on ? 'bg-brand-600/15' : 'hover:bg-gray-800'}`}
+                              title={`${v} at ${l}: ${c.arrays} array(s); active now ${c.critical} critical, ${c.warning} warning`}>
+                              <input type="checkbox" checked={on} onChange={() => setMany([key(v, l)], !on)} className="accent-brand-500" />
+                              <span className="text-[10px] text-gray-500 tabular-nums">{c.arrays} arr</span>
+                              {(c.critical > 0 || c.warning > 0) && (
+                                <span className="text-[10px] tabular-nums">
+                                  {c.critical > 0 && <span className="text-red-400">{c.critical}c</span>}
+                                  {c.critical > 0 && c.warning > 0 && <span className="text-gray-600"> </span>}
+                                  {c.warning > 0 && <span className="text-amber-400">{c.warning}w</span>}
+                                </span>
+                              )}
+                            </label>
+                          </td>
+                        )
+                      })}
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-[11px] text-gray-600">
+            Cells show enabled arrays and active alerts now (c = critical, w = warning). Click a vendor or location name to toggle its whole row or column.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <span className="text-gray-500">Severities that page:</span>
+            {PAGE_SEVS.map((sv) => (
+              <label key={sv} className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={scope.severities.includes(sv)} onChange={() => toggleSev(sv)} className="accent-brand-500" />
+                <span className={`px-1.5 py-0.5 rounded border ${severityBg(sv)}`}>{sv}</span>
+              </label>
+            ))}
+            <span className="text-gray-600">Info never pages. To page or quiet one kind of alert, use a severity override or a mute rule.</span>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs text-gray-500">Never page (mute rules) — these alerts stay in ORBITS and Teams:</p>
+            {scope.mute.length === 0 ? (
+              <p className="text-xs text-gray-600">No mute rules.</p>
+            ) : (
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="text-gray-500 text-left">
+                    <th className="py-1 pr-3">On</th><th className="pr-3">Vendor</th><th className="pr-3">Field</th><th className="pr-3">Match</th><th className="pr-3">Value</th><th className="pr-3">Note</th><th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {scope.mute.map((r, i) => (
+                    <tr key={i} className="border-t border-gray-800">
+                      <td className="py-1.5 pr-3">
+                        <input type="checkbox" checked={r.enabled} className="accent-brand-500"
+                          onChange={() => update({ mute: scope.mute.map((x, j) => (j === i ? { ...x, enabled: !x.enabled } : x)) })} />
+                      </td>
+                      <td className="pr-3 text-gray-300">{r.vendor || 'any'}</td>
+                      <td className="pr-3 text-gray-400 font-mono">{r.field}</td>
+                      <td className="pr-3 text-gray-400">{r.op}</td>
+                      <td className="pr-3 text-gray-200 font-mono">{r.value}</td>
+                      <td className="pr-3 text-gray-500">{r.note}</td>
+                      <td>
+                        <button onClick={() => update({ mute: scope.mute.filter((_, j) => j !== i) })} className="text-gray-500 hover:text-red-400" title="Remove rule">
+                          <Trash2 size={13} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <select value={draft.vendor} onChange={(e) => setDraft({ ...draft, vendor: e.target.value })} className={inp}>
+                <option value="">any vendor</option>
+                {vendors.map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+              <select value={draft.field} onChange={(e) => setDraft({ ...draft, field: e.target.value })} className={inp}>{OV_FIELDS.map((f) => <option key={f}>{f}</option>)}</select>
+              <select value={draft.op} onChange={(e) => setDraft({ ...draft, op: e.target.value })} className={inp}>{OV_OPS.map((o) => <option key={o}>{o}</option>)}</select>
+              <input value={draft.value} onChange={(e) => setDraft({ ...draft, value: e.target.value })} placeholder="value (e.g. phone home)" className={`${inp} w-44`} />
+              <input value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} placeholder="note (optional)" className={`${inp} w-40`} />
+              <button onClick={addMute} disabled={!draft.value.trim()} className="px-2.5 py-1 text-xs bg-gray-700 hover:bg-gray-600 text-gray-200 rounded disabled:opacity-40 inline-flex items-center gap-1">
+                <Plus size={12} />Add
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-gray-800">
+            <button onClick={() => save()} disabled={!dirty || isPending} className="mt-3 px-4 py-1.5 text-sm bg-brand-600 hover:bg-brand-700 text-white rounded-lg disabled:opacity-50">
+              {isPending ? 'Saving…' : dirty ? 'Save scope' : 'Saved'}
+            </button>
+            <span className="mt-3 text-xs text-gray-500">
+              {scope.targets.length} of {pairsAvailable} vendor/location pairs page
+              {scope.severities.length ? ` at ${scope.severities.join(' + ')}` : ' — no severity selected, nothing pages'}
+              {' · '}{inScope.toLocaleString()} matching alerts active now
+            </span>
+            {dirty && <span className="mt-3 text-xs text-amber-400">Unsaved changes</span>}
+          </div>
+          {msg && <Toast {...msg} />}
+        </>
       )}
     </div>
   )
@@ -334,8 +576,17 @@ function NotificationsTab({ settings }: { settings: any }) {
           Saved to the database; collectors pick up a change within a minute, no restart. The full URL is never shown again.
         </p>
       </div>
+    </div>
+  )
+}
 
+// ── Datadog tab ───────────────────────────────────────────────────────────────
+
+function DatadogTab() {
+  return (
+    <div className="space-y-4">
       <DatadogPagingCard />
+      <DatadogScopeCard />
       <SeverityOverridesCard />
     </div>
   )
@@ -1154,6 +1405,7 @@ export default function Settings() {
           {activeTab === 'General'       && <GeneralTab settings={settings} />}
           {activeTab === 'Arrays'        && <ArraysTab />}
           {activeTab === 'Notifications' && <NotificationsTab settings={settings} />}
+          {activeTab === 'Datadog'       && <DatadogTab />}
           {activeTab === 'Collection'    && <CollectionTab settings={settings} scheduler={scheduler} />}
           {activeTab === 'Database'      && <DatabaseTab />}
           {activeTab === 'Scheduler'     && <SchedulerTab scheduler={scheduler} refetchScheduler={refetchScheduler} />}

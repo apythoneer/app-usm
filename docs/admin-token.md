@@ -83,6 +83,14 @@ kubectl -n storage-mgt-tools-na-dev create secret generic usm-secrets \
 kubectl -n storage-mgt-tools-na-dev rollout restart deploy/usm-backend deploy/usm-collector
 ```
 
+**Prod:** a personal kubectl identity can't write in `storage-mgt-tools-na`, so the
+prod deploy does it. Set the GitHub secret **`ORBITS_ADMIN_TOKEN`** (repo Settings →
+Secrets and variables → Actions, or on the `production` environment) to a long random
+value, e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+`deploy-prod.yml` applies it as `usm-secrets` / `ADMIN_TOKEN` on every promotion and
+restarts `usm-backend` and `usm-collector` when it changed. Not set: the step leaves
+the Secret alone and warns.
+
 Keep the generated token in KeePass so the team can find it. To rotate, replace the
 Secret (`kubectl create secret … --dry-run=client -o yaml | kubectl apply -f -`) and
 restart both deployments; browsers holding the old token are asked again on their

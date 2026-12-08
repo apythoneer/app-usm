@@ -237,6 +237,25 @@ def _dd_ui_base() -> str:
         return "https://app.datadoghq.com"
 
 
+def validate_datadog_key() -> dict:
+    """Check the configured Datadog API key against Datadog (GET /api/v1/validate).
+    Sends no event. Returns {"ok": bool, "detail": str}; never includes the key."""
+    api_key = _datadog_api_key()
+    if not api_key:
+        return {"ok": False, "detail": f"No API key: KeePass entry '{settings.datadog_cred_key}' "
+                                       f"not found or empty, and DATADOG_API_KEY is not set"}
+    try:
+        host = settings.datadog_events_url.split("/")[2]
+        host = "api." + host.replace("event-management-intake.", "").replace("api.", "")
+        resp = requests.get(f"https://{host}/api/v1/validate",
+                            headers={"DD-API-KEY": api_key}, timeout=10)
+        if resp.status_code == 200 and (resp.json() or {}).get("valid"):
+            return {"ok": True, "detail": f"API key valid ({host})"}
+        return {"ok": False, "detail": f"Datadog rejected the key (HTTP {resp.status_code}, {host})"}
+    except Exception as e:
+        return {"ok": False, "detail": f"Datadog not reachable: {type(e).__name__}"}
+
+
 def _datadog_api_key() -> str:
     """Resolve the Datadog API key: explicit env override wins, else KeePass
     (Password field of the DATADOG_CRED_KEY entry). Returns '' if unavailable."""
@@ -266,11 +285,11 @@ def post_datadog_event(
     {id, uid, url} on 2xx (fields may be '' if unparseable), None on failure.
     """
     if not settings.datadog_enabled:
-        return False
+        return None
     api_key = _datadog_api_key()
     if not api_key:
         logger_dd.warning("Datadog enabled but no API key resolved — skipping event")
-        return False
+        return None
 
     payload = {
         "data": {
@@ -319,28 +338,38 @@ def _dd_component(alert: dict) -> str:
 
 
 def _dd_tags(vendor: str, array_name: str, severity: str, alert: dict) -> list:
+    """Tags of an alert's Datadog event. The open and the recovery ('ok') event of
+    one alert must carry the same tags (and host and aggregation_key): Datadog
+    matches the recovery to the open alert that way."""
     tags = [
         f"source:{settings.datadog_source or 'usm'}",
         f"vendor:{vendor}",
         f"array:{array_name}",
-        f"severity:{(severity or '').lower()}",
         f"env:{settings.datadog_env}",
     ]
+    if severity:
+        tags.append(f"severity:{severity.lower()}")
+    location = (alert.get("paging_location") or "").strip()
+    if location:
+        tags.append(f"location:{location}")
     ct = (alert.get("component_type") or "").strip()
     if ct:
         tags.append(f"component:{ct}")
     return tags
 
 
-def send_datadog_alert(alert: dict) -> Optional[dict]:
+def send_datadog_alert(alert: dict, check_severity: bool = True) -> Optional[dict]:
     """Open/update a Datadog event for a new critical/warning storage alert.
 
     `alert` is the collector's message dict (array_name, vendor, severity, event,
     component_type, component_name, message_id, opened). No-op unless the severity
-    is enabled for Datadog. Returns {id, uid, url} on success, else None.
+    is enabled for Datadog (check_severity=False when the caller already applied
+    the paging scope). Returns {id, uid, url} on success, else None.
     """
     severity = (alert.get("severity") or "").lower()
-    if not datadog_severity_enabled(severity):
+    if not settings.datadog_enabled:
+        return None
+    if check_severity and not datadog_severity_enabled(severity):
         return None
     vendor = alert.get("vendor") or ""
     array_name = alert.get("array_name") or ""
@@ -375,9 +404,11 @@ def send_datadog_alert(alert: dict) -> Optional[dict]:
     return ok
 
 
-def resolve_datadog_alert(vendor: str, array_name: str, message_id, event: str = "") -> bool:
-    """Resolve (status='ok') a previously-opened Datadog event via the same
-    aggregation key. Called when USM's absence-based closure clears the alert."""
+def resolve_datadog_alert(vendor: str, array_name: str, message_id, event: str = "",
+                          severity: str = "", component_type: str = "", location: str = "") -> bool:
+    """Resolve (status='ok') a previously-opened Datadog event: same aggregation
+    key, host and tags as the open event, so Datadog clears that work item.
+    Called when USM's absence-based closure clears the alert."""
     if not settings.datadog_enabled:
         return False
     title = f"{array_name}: {event or 'alert'} — RESOLVED"[:200]
@@ -390,10 +421,8 @@ def resolve_datadog_alert(vendor: str, array_name: str, message_id, event: str =
         message=message,
         host=array_name,
         agg_key=datadog_agg_key(vendor, array_name, message_id),
-        tags=[
-            f"source:{settings.datadog_source or 'usm'}",
-            f"vendor:{vendor}", f"array:{array_name}", f"env:{settings.datadog_env}",
-        ],
+        tags=_dd_tags(vendor, array_name, severity,
+                      {"component_type": component_type, "paging_location": location}),
         status="ok",
         priority="5",
     )
