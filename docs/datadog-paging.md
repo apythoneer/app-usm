@@ -67,9 +67,11 @@ and don't open a new INC.
 
 ## Turning it on in prod
 
-1. Make sure the KeePass entry **`Datadog`** (Password = Datadog API key, us5 site)
-   exists in the KeePass the prod pods read, which is the in-cluster `keepass-broker`.
-   The AKS collector reads the on-prem KeePass, so the entry must be there too.
+1. The API key is the Password of the KeePass entry **`DataDog_API_Key`** (group
+   "API Keys"; titles are case-sensitive). The entry is set by `DATADOG_CRED_KEY`.
+   Prod pods read it through the in-cluster `keepass-broker`, and the AKS collector
+   through the on-prem broker; both serve `StorageOps-Database.kdbx`. It was checked
+   on 2026-12-08: the on-prem broker serves it, and Datadog us5 reports the key valid.
 2. Promote. Writes need the admin token (`ORBITS_ADMIN_TOKEN`, see [admin-token.md](admin-token.md)).
 3. In Settings → Datadog, click **Validate API key**.
 4. Tick the vendor × location cells and severities, add mute rules, then **Save scope**.

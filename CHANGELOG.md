@@ -170,6 +170,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   array and active-alert counts per cell), which severities page (critical/warning),
   and mute rules for alerts that must never page. Until a scope is saved nothing
   pages. **Validate API key** checks the Datadog key without sending an event.
+  The key comes from the KeePass entry `DataDog_API_Key` (`DATADOG_CRED_KEY`; was `Datadog`).
   Guide: `docs/datadog-paging.md`.
 - **Datadog on in prod, off in dev** (#137). `DATADOG_ENABLED=true` for prod EKS and
   the AKS collector (`patch-datadog.yaml`); dev stays off. Paging still starts only

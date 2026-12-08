@@ -2,7 +2,7 @@
 # (off in dev). It pages for the Azure arrays it collects. The on/off switch, the
 # paging scope (vendor x DC/CSP, severities, mute rules) and severity overrides are set
 # in the UI (Settings -> Datadog) and reach this collector through the database.
-# API key: Password of the KeePass entry named by DATADOG_CRED_KEY (default "Datadog"),
+# API key: Password of the KeePass entry DataDog_API_Key (group "API Keys"),
 # read here from the on-prem KeePass broker (KEEPASS_URL in patch-collector.yaml).
 apiVersion: v1
 kind: ConfigMap
@@ -11,3 +11,5 @@ metadata:
 data:
   DATADOG_ENABLED: "true"
   DATADOG_ENV: "production"
+  # KeePass titles are case-sensitive.
+  DATADOG_CRED_KEY: "DataDog_API_Key"
