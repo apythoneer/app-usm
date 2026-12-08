@@ -152,7 +152,7 @@ class Settings(BaseSettings):
         default="https://event-management-intake.us5.datadoghq.com/api/v2/events",
         alias="DATADOG_EVENTS_URL",
     )
-    datadog_cred_key: str = Field(default="Datadog", alias="DATADOG_CRED_KEY")
+    datadog_cred_key: str = Field(default="DataDog_API_Key", alias="DATADOG_CRED_KEY")
     datadog_api_key: str = Field(default="", alias="DATADOG_API_KEY")
     # Severities pushed to Datadog (same vocabulary as teams_severities).
     datadog_severities: str = Field(default="critical,warning", alias="DATADOG_SEVERITIES")

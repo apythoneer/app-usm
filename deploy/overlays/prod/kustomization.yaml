@@ -24,6 +24,8 @@ patches:
   - path: patch-chat.yaml
   # AWS Postgres (stormart01p), interim layout stormart."orbits__*" (phase 4, 2026-12-01).
   - path: patch-postgres.yaml
+  # Datadog paging available in prod; what pages is set in Settings -> Datadog.
+  - path: patch-datadog.yaml
 
 labels:
   - pairs:

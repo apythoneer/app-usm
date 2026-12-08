@@ -203,6 +203,9 @@ async def get_datadog_paging():
         "paging_active": bool(s.datadog_enabled and runtime_enabled),
         "since": since,
         "notify_groups": s.datadog_notify_groups or "",
+        "env": s.datadog_env,
+        "events_url": s.datadog_events_url,
+        "cred_key": s.datadog_cred_key,
     }
 
 
@@ -226,6 +229,108 @@ async def set_datadog_paging(body: DatadogPagingUpdate):
     else:
         logger.info("Datadog paging DISABLED via API")
     return result
+
+
+class MuteRule(BaseModel):
+    vendor: str = ""          # "" = any vendor
+    field: str = "event"      # event | component_type | component_name | any
+    op: str = "contains"      # contains | equals | startswith | regex
+    value: str
+    enabled: bool = True
+    note: str = ""
+
+
+class PagingScope(BaseModel):
+    targets: List[str] = []           # "vendor|location", e.g. "pure|Cloud-AZU", "netapp|ODC"
+    severities: List[str] = ["critical", "warning"]
+    mute: List[MuteRule] = []
+
+
+def _paging_matrix() -> dict:
+    """Vendors x locations (DC or CSP) of the enabled arrays, with the number of
+    arrays and of active critical/warning alerts in each cell."""
+    from app.collectors.alert_utils import paging_location
+    from app.services.fleet_scope import open_alert_groups_sql
+    with get_db_cursor() as cur:
+        cur.execute(f"SELECT array_name, vendor, group_label FROM {SCHEMA}.managed_arrays WITH (NOLOCK) "
+                    f"WHERE enabled = 1")
+        arrays = {r[0]: ((r[1] or "").lower(), paging_location(r[2])) for r in cur.fetchall()}
+        cur.execute(f"SELECT a.array_name, a.severity, COUNT(*) FROM {open_alert_groups_sql()} a "
+                    f"GROUP BY a.array_name, a.severity")
+        active = cur.fetchall()
+    cells: dict = {}
+    for vendor, loc in arrays.values():
+        c = cells.setdefault(f"{vendor}|{loc}", {"arrays": 0, "critical": 0, "warning": 0})
+        c["arrays"] += 1
+    for arr, sev, n in active:
+        if arr in arrays and sev in ("critical", "warning"):
+            vendor, loc = arrays[arr]
+            cells[f"{vendor}|{loc}"][sev] += int(n)
+    vendors = sorted({v for v, _ in arrays.values()})
+    locs = {loc for _, loc in arrays.values()}
+    # Data centres first, then clouds, then Unassigned.
+    locations = (sorted(l for l in locs if not l.startswith("Cloud") and l != "Unassigned")
+                 + sorted(l for l in locs if l.startswith("Cloud"))
+                 + (["Unassigned"] if "Unassigned" in locs else []))
+    return {"vendors": vendors, "locations": locations, "cells": cells}
+
+
+@router.get("/datadog-scope")
+async def get_datadog_scope():
+    """Which alerts page Datadog: vendor x location pairs, severities, mute rules,
+    plus the matrix of what exists to choose from."""
+    import json
+    raw = await run_in_threadpool(_db_get_setting, "datadog_paging_scope")
+    scope, saved = None, False
+    try:
+        if raw:
+            scope = PagingScope(**json.loads(raw)).model_dump()
+            saved = True
+    except Exception:
+        scope = None
+    if scope is None:
+        scope = PagingScope().model_dump()
+    matrix = await run_in_threadpool(_paging_matrix)
+    return {"saved": saved, "scope": scope, "matrix": matrix}
+
+
+@router.put("/datadog-scope")
+async def set_datadog_scope(body: PagingScope):
+    """Replace the Datadog paging scope. Collectors apply it within ~30s, no redeploy.
+    Only pairs, severities and rules saved here page; everything else stays in ORBITS
+    (and Teams)."""
+    import json
+    from app.collectors.alert_utils import PAGEABLE_SEVERITIES
+    sevs = sorted({s.lower() for s in body.severities})
+    bad = [s for s in sevs if s not in PAGEABLE_SEVERITIES]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Severity not pageable: {', '.join(bad)}")
+    targets = sorted({t.strip() for t in body.targets if t.strip()})
+    for t in targets:
+        if t.count("|") != 1 or not all(t.split("|")):
+            raise HTTPException(status_code=400, detail=f"Bad target '{t}' (expected vendor|location)")
+    for r in body.mute:
+        if not (r.value or "").strip():
+            raise HTTPException(status_code=400, detail="Mute rule 'value' cannot be empty")
+        if r.op == "regex":
+            import re
+            try:
+                re.compile(r.value)
+            except re.error as e:
+                raise HTTPException(status_code=400, detail=f"Bad regex '{r.value}': {e}")
+    scope = {"targets": [f"{t.split('|')[0].lower()}|{t.split('|')[1]}" for t in targets],
+             "severities": sevs, "mute": [r.model_dump() for r in body.mute]}
+    await run_in_threadpool(_db_set_setting, "datadog_paging_scope", json.dumps(scope))
+    logger.info(f"Datadog paging scope saved: {len(scope['targets'])} vendor/location pair(s), "
+                f"severities {','.join(sevs) or 'none'}, {len(scope['mute'])} mute rule(s)")
+    return {"success": True, **scope}
+
+
+@router.post("/datadog-validate")
+async def validate_datadog():
+    """Check the Datadog API key with Datadog. Sends no event."""
+    from app.services.notification import validate_datadog_key
+    return await run_in_threadpool(validate_datadog_key)
 
 
 @router.get("/severity-overrides")

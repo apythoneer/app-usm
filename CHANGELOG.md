@@ -30,6 +30,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
+- **Datadog recoveries match the alert they clear** (#137). The `ok` event now carries
+  the same tags as the open event (plus the same aggregation key and host, as
+  before), as Datadog requires to close the work item. Events gain a
+  `location:<DC|Cloud-CSP>` tag. A missing API key no longer marks an alert as sent.
 - **Backup resolutions show as resolved in Datadog.** (#136) cvlt-backup-summary now runs
   PJ's v3 script: "Backup Resolved" events are sent as `alert_type: success` (was `info`)
   and carry a `check:<client:agent:instance:backupset:subclient>` tag, so they match the
@@ -160,6 +164,20 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Datadog paging control panel** (#137). New **Settings → Datadog** tab holding the
+  paging switch, a new **paging scope** and the severity overrides. The scope picks
+  which vendors page in which data centre or cloud (vendor × DC/CSP matrix, with
+  array and active-alert counts per cell), which severities page (critical/warning),
+  and mute rules for alerts that must never page. Until a scope is saved nothing
+  pages. **Validate API key** checks the Datadog key without sending an event.
+  The key comes from the KeePass entry `DataDog_API_Key` (`DATADOG_CRED_KEY`; was `Datadog`).
+  Guide: `docs/datadog-paging.md`.
+- **Datadog on in prod, off in dev** (#137). `DATADOG_ENABLED=true` for prod EKS and
+  the AKS collector (`patch-datadog.yaml`); dev stays off. Paging still starts only
+  once the switch is turned on in the UI.
+- **Prod admin token from the deploy** (#137). `deploy-prod.yml` creates `usm-secrets`
+  from the GitHub secret `ORBITS_ADMIN_TOKEN` and restarts the pods when it changes.
+
 - **Collector zones: each array is polled by exactly one collector.** Until now the AWS (EKS) and
   Azure (AKS) collectors both polled every array. EKS timed out on the ~30 arrays it can't reach,
   both wrote the same rows, and the fleet-wide jobs (daily stats, cleanups, inventory sync,

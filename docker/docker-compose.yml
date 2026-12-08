@@ -70,7 +70,7 @@ services:
       # Datadog Event Management — the alert paging path. API key is resolved from
       # KeePass (entry named by DATADOG_CRED_KEY); enable via .env.
       - DATADOG_ENABLED=${DATADOG_ENABLED:-false}
-      - DATADOG_CRED_KEY=${DATADOG_CRED_KEY:-Datadog}
+      - DATADOG_CRED_KEY=${DATADOG_CRED_KEY:-DataDog_API_Key}
       - DATADOG_API_KEY=${DATADOG_API_KEY:-}
       - DATADOG_SEVERITIES=${DATADOG_SEVERITIES:-critical,warning}
       # Restrict Datadog paging to these group_label prefixes (empty=all). Teams is
@@ -160,7 +160,7 @@ services:
       - EXTERNAL_API_RATE_LIMIT=${EXTERNAL_API_RATE_LIMIT:-120}
       - TEAMS_WEBHOOK_URL=${TEAMS_WEBHOOK_URL:-}
       - DATADOG_ENABLED=${DATADOG_ENABLED:-false}
-      - DATADOG_CRED_KEY=${DATADOG_CRED_KEY:-Datadog}
+      - DATADOG_CRED_KEY=${DATADOG_CRED_KEY:-DataDog_API_Key}
       - DATADOG_API_KEY=${DATADOG_API_KEY:-}
       - DATADOG_SEVERITIES=${DATADOG_SEVERITIES:-critical,warning}
       # Restrict Datadog paging to these group_label prefixes (empty=all). Teams is

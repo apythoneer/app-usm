@@ -328,6 +328,99 @@ def _datadog_group_allowed(schema: str, array_name: str, allowed_prefixes: list)
     return any(grp.startswith(p) for p in allowed_prefixes)
 
 
+def paging_location(group_label: Optional[str]) -> str:
+    """Paging location of an array: its data centre, or its cloud provider.
+
+    group_label is a DC code ("ODC", "ddc") or "Cloud-<CSP>-<region>"
+    ("Cloud-AZU-EUS2"). Paging is chosen per DC and per CSP, not per region:
+        "ODC" -> "ODC",  "Cloud-AWS-EUS2-2a" -> "Cloud-AWS",  "" -> "Unassigned"
+    """
+    g = (group_label or "").strip()
+    if not g:
+        return "Unassigned"
+    parts = g.split("-")
+    if parts[0].lower() == "cloud":
+        return f"Cloud-{parts[1].upper()}" if len(parts) > 1 and parts[1] else "Cloud"
+    return g.upper()
+
+
+# Datadog paging scope, edited in Settings -> Datadog and stored in app_settings
+# 'datadog_paging_scope' as JSON:
+#   {"targets":    ["pure|Cloud-AZU", "netapp|ODC", ...],   # vendor|location pairs that page
+#    "severities": ["critical", "warning"],                  # severities that page
+#    "mute":       [{"vendor": "", "field": "event", "op": "contains",
+#                    "value": "phone home", "enabled": true, "note": ""}]}  # never page these
+# No saved scope = the legacy env allow-lists (DATADOG_NOTIFY_GROUPS / _VENDORS /
+# DATADOG_SEVERITIES) when any is set, else nothing pages: paging is opt-in.
+_scope_cache: dict = {"scope": None, "ts": 0.0}
+PAGEABLE_SEVERITIES = ("critical", "warning")
+
+
+def _load_paging_scope(schema: str) -> Optional[dict]:
+    """The saved paging scope (dict) or None if never saved. Cached 30s."""
+    import json
+    import time
+    now = time.monotonic()
+    if _scope_cache["ts"] and (now - _scope_cache["ts"]) < 30:
+        return _scope_cache["scope"]
+    from app.db.session import get_db_cursor
+    scope = None
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                f"SELECT setting_value FROM {schema}.app_settings WITH (NOLOCK) "
+                f"WHERE setting_key='datadog_paging_scope'"
+            )
+            row = cur.fetchone()
+        if row and row[0]:
+            parsed = json.loads(row[0])
+            if isinstance(parsed, dict):
+                scope = parsed
+        _scope_cache.update(scope=scope, ts=now)
+    except Exception as e:
+        logger.warning(f"datadog paging scope read failed (non-fatal): {e}")
+        return _scope_cache["scope"]
+    return scope
+
+
+def paging_decision(scope: Optional[dict], alert: dict, location: str, group: str = "") -> tuple:
+    """(pages: bool, reason: str) for one alert under a paging scope.
+
+    scope None -> legacy env allow-lists; with none of them set nothing pages."""
+    vendor = (alert.get("vendor") or "").lower()
+    severity = (alert.get("severity") or "").lower()
+    if scope is None:
+        from app.core.config import get_settings
+        s = get_settings()
+        groups = [g.strip().lower() for g in (s.datadog_notify_groups or "").split(",") if g.strip()]
+        vendors = [v.strip().lower() for v in (s.datadog_notify_vendors or "").split(",") if v.strip()]
+        if not groups and not vendors:
+            return False, "no paging scope saved"
+        if groups and not any((group or "").lower().startswith(g) for g in groups):
+            return False, "group not in DATADOG_NOTIFY_GROUPS"
+        if vendors and vendor not in vendors:
+            return False, "vendor not in DATADOG_NOTIFY_VENDORS"
+        sevs = {x.strip().lower() for x in (s.datadog_severities or "").split(",") if x.strip()}
+        if severity not in sevs:
+            return False, f"severity {severity or '?'} not paged"
+        return True, "env allow-list"
+    targets = {str(t).lower() for t in (scope.get("targets") or [])}
+    if f"{vendor}|{location.lower()}" not in targets:
+        return False, f"{vendor} at {location} not paged"
+    sevs = {str(x).lower() for x in (scope.get("severities") or [])}
+    if severity not in sevs:
+        return False, f"severity {severity or '?'} not paged"
+    for rule in scope.get("mute") or []:
+        if not rule.get("enabled", True):
+            continue
+        rv = (rule.get("vendor") or "").lower()
+        if rv and rv != vendor:
+            continue
+        if _rule_matches(rule, alert):
+            return False, f"muted: {rule.get('note') or rule.get('value')}"
+    return True, "in scope"
+
+
 # Runtime paging toggle + high-water mark, read from the app_settings table so a
 # UI toggle takes effect in the collector process (a SEPARATE container) without a
 # redeploy. Cached briefly so the gate doesn't hit the DB on every alert.
@@ -392,9 +485,11 @@ def dispatch_datadog_new(schema: str, vendor: str, alerts: List[dict]) -> int:
       1. env DATADOG_ENABLED (hard master — integration configured at all),
       2. the runtime on/off switch (app_settings 'datadog_paging_enabled', toggled
          from the UI without a redeploy),
-      3. the high-water mark (app_settings 'datadog_paging_since') — only alerts
+      3. the paging scope (app_settings 'datadog_paging_scope', Settings -> Datadog):
+         which vendor x location (DC or CSP) pairs page, which severities, and
+         "never page" mute rules. See paging_decision(),
+      4. the high-water mark (app_settings 'datadog_paging_since') — only alerts
          opened at/after the switch was turned on page, so enabling never backfills,
-      4. the group allow-list (settings.datadog_notify_groups, e.g. "Cloud-AZU"),
       5. per-alert idempotency (skip if it already carries a Datadog event) — so a
          restart never re-pages.
     All of this is Datadog-ONLY; Teams notifications happen separately in the
@@ -410,21 +505,21 @@ def dispatch_datadog_new(schema: str, vendor: str, alerts: List[dict]) -> int:
     from app.services.notification import send_datadog_alert
     from app.db.session import get_db_cursor
 
-    allowed = [g.strip().lower() for g in (settings.datadog_notify_groups or "").split(",") if g.strip()]
-    allowed_vendors = [v.strip().lower() for v in (settings.datadog_notify_vendors or "").split(",") if v.strip()]
+    scope = _load_paging_scope(schema)
+    groups = _array_groups(schema)
 
     n = 0
     for alert in alerts:
         alert.setdefault("vendor", vendor)
         arr = alert.get("array_name")
         mid = alert.get("message_id")
-        # Group gate — skip Datadog for arrays outside the allowed groups.
-        if not _datadog_group_allowed(schema, arr, allowed):
+        group = groups.get(arr, "")
+        location = paging_location(group)
+        pages, why = paging_decision(scope, alert, location, group)
+        if not pages:
+            logger.debug(f"[{arr}] not paged to Datadog: {why}")
             continue
-        # Vendor gate — skip Datadog for vendors outside the allow-list (e.g. keep
-        # Azure Pure but drop Azure NetApp CVO, which share the Cloud-AZU group).
-        if allowed_vendors and (alert.get("vendor") or "").lower() not in allowed_vendors:
-            continue
+        alert["paging_location"] = location
         # High-water — only page alerts opened at/after the switch was turned on.
         if not _opened_after(alert.get("opened"), since):
             continue
@@ -442,8 +537,9 @@ def dispatch_datadog_new(schema: str, vendor: str, alerts: List[dict]) -> int:
         except Exception:
             pass
         try:
-            res = send_datadog_alert(alert)
-            if res is not None:
+            # Severity was already checked against the scope above.
+            res = send_datadog_alert(alert, check_severity=False)
+            if res:
                 event_id = (res.get("id") or res.get("uid") or "")[:120]
                 event_url = (res.get("url") or "")[:300]
                 with get_db_cursor() as cur:
@@ -478,7 +574,7 @@ def push_datadog_resolutions(schema: str, array_name: str, vendor: str) -> int:
     try:
         with get_db_cursor() as cur:
             cur.execute(
-                f"""SELECT message_id, event FROM {schema}.messages WITH (NOLOCK)
+                f"""SELECT message_id, event, severity, component_type FROM {schema}.messages WITH (NOLOCK)
                     WHERE array_name=? AND vendor=? AND resolved=1
                       AND datadog_notified IS NOT NULL""",
                 (array_name, vendor),
@@ -488,10 +584,15 @@ def push_datadog_resolutions(schema: str, array_name: str, vendor: str) -> int:
         logger.warning(f"[{array_name}] datadog-resolve query failed (non-fatal): {e}")
         return 0
 
+    # The recovery carries the same aggregation_key, host AND tags as the alert it
+    # clears (Datadog matches them up that way), so rebuild the open event's tags.
+    location = paging_location(_array_groups(schema).get(array_name, "")) if pending else ""
     n = 0
-    for message_id, event in pending:
+    for message_id, event, severity, component_type in pending:
         try:
-            if resolve_datadog_alert(vendor, array_name, message_id, event or ""):
+            if resolve_datadog_alert(vendor, array_name, message_id, event or "",
+                                     severity=severity or "", component_type=component_type or "",
+                                     location=location):
                 with get_db_cursor() as cur:
                     cur.execute(
                         f"UPDATE {schema}.messages SET datadog_notified=NULL "

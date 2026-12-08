@@ -1,0 +1,15 @@
+# Datadog paging is ON in prod (off in dev: base configmap DATADOG_ENABLED=false).
+# This only makes the integration available. What actually pages is chosen in the UI,
+# Settings -> Datadog: the on/off switch, the paging scope (vendor x DC/CSP,
+# severities, mute rules) and severity overrides. Until a scope is saved nothing pages.
+# API key: Password of the KeePass entry DataDog_API_Key (group "API Keys");
+# "Validate API key" on that page checks it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: usm-config
+data:
+  DATADOG_ENABLED: "true"
+  DATADOG_ENV: "production"
+  # KeePass titles are case-sensitive.
+  DATADOG_CRED_KEY: "DataDog_API_Key"

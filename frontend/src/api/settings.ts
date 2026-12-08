@@ -11,6 +11,29 @@ export interface SeverityRule {
   note: string
 }
 
+export interface MuteRule {
+  vendor: string
+  field: string
+  op: string
+  value: string
+  enabled: boolean
+  note: string
+}
+
+export interface PagingScope {
+  targets: string[]        // "vendor|location", e.g. "pure|Cloud-AZU"
+  severities: string[]     // "critical" | "warning"
+  mute: MuteRule[]
+}
+
+export interface PagingCell { arrays: number; critical: number; warning: number }
+
+export interface PagingScopeResponse {
+  saved: boolean
+  scope: PagingScope
+  matrix: { vendors: string[]; locations: string[]; cells: Record<string, PagingCell> }
+}
+
 export const managedArraysApi = {
   list: () =>
     apiClient.get<ManagedArray[]>('/arrays/managed').then((r) => r.data),
@@ -44,7 +67,19 @@ export const settingsApi = {
       paging_active: boolean
       since: string | null
       notify_groups: string
+      env: string
+      events_url: string
+      cred_key: string
     }>('/settings/datadog-paging').then((r) => r.data),
+
+  validateDatadog: () =>
+    apiClient.post<{ ok: boolean; detail: string }>('/settings/datadog-validate').then((r) => r.data),
+
+  getDatadogScope: () =>
+    apiClient.get<PagingScopeResponse>('/settings/datadog-scope').then((r) => r.data),
+
+  setDatadogScope: (scope: PagingScope) =>
+    apiClient.put('/settings/datadog-scope', scope).then((r) => r.data),
 
   setDatadogPaging: (enabled: boolean) =>
     apiClient.post('/settings/datadog-paging', { enabled }).then((r) => r.data),
