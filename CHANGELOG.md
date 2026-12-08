@@ -30,7 +30,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
-- **Datadog recoveries match the alert they clear** (#PR). The `ok` event now carries
+- **Datadog recoveries match the alert they clear** (#137). The `ok` event now carries
   the same tags as the open event (plus the same aggregation key and host, as
   before), as Datadog requires to close the work item. Events gain a
   `location:<DC|Cloud-CSP>` tag. A missing API key no longer marks an alert as sent.
@@ -164,17 +164,17 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
-- **Datadog paging control panel** (#PR). New **Settings → Datadog** tab holding the
+- **Datadog paging control panel** (#137). New **Settings → Datadog** tab holding the
   paging switch, a new **paging scope** and the severity overrides. The scope picks
   which vendors page in which data centre or cloud (vendor × DC/CSP matrix, with
   array and active-alert counts per cell), which severities page (critical/warning),
   and mute rules for alerts that must never page. Until a scope is saved nothing
   pages. **Validate API key** checks the Datadog key without sending an event.
   Guide: `docs/datadog-paging.md`.
-- **Datadog on in prod, off in dev** (#PR). `DATADOG_ENABLED=true` for prod EKS and
+- **Datadog on in prod, off in dev** (#137). `DATADOG_ENABLED=true` for prod EKS and
   the AKS collector (`patch-datadog.yaml`); dev stays off. Paging still starts only
   once the switch is turned on in the UI.
-- **Prod admin token from the deploy** (#PR). `deploy-prod.yml` creates `usm-secrets`
+- **Prod admin token from the deploy** (#137). `deploy-prod.yml` creates `usm-secrets`
   from the GitHub secret `ORBITS_ADMIN_TOKEN` and restarts the pods when it changes.
 
 - **Collector zones: each array is polled by exactly one collector.** Until now the AWS (EKS) and
