@@ -210,6 +210,31 @@ def test_try_cast_numbers_and_fallbacks():
     assert t("SELECT TRY_CAST(? AS DATETIME2)") == "SELECT CAST(%s AS TIMESTAMP)"
 
 
+def test_try_convert_and_try_parse_get_the_same_guard():
+    # Chat-written T-SQL uses TRY_CONVERT; sqlglot alone made it a strict CAST.
+    out = t("SELECT TRY_CONVERT(DATETIME2, opened) FROM orbits_dev.messages")
+    assert out.count("CASE WHEN") == 1 and "TRY_" not in out and "GMT[+-][0-9]{4}" in out
+    assert "AS DOUBLE PRECISION) END" in t("SELECT TRY_CONVERT(FLOAT, x) FROM orbits_dev.t")
+    assert "CAST(CASE WHEN" in t("SELECT TRY_CONVERT(DATE, closed) FROM orbits_dev.messages")
+    out = t("SELECT TRY_PARSE(opened AS DATETIME2) FROM orbits_dev.messages")
+    assert out.count("CASE WHEN") == 1 and "TRY_PARSE" not in out
+    # plain CONVERT stays a strict cast
+    assert t("SELECT CONVERT(INT, x) FROM orbits_dev.t") == 'SELECT CAST("x" AS INT) FROM "orbits_dev"."t"'
+
+
+def test_try_convert_logs_no_sqlglot_warning():
+    import logging
+    seen = []
+    h = logging.Handler(); h.emit = lambda r: seen.append(r.getMessage())
+    lg = logging.getLogger("sqlglot"); lg.addHandler(h)
+    try:
+        t("SELECT TRY_CONVERT(DATETIME2, opened), TRY_CAST(closed AS DATE), CONVERT(INT, x) "
+          "FROM orbits_dev.messages")
+    finally:
+        lg.removeHandler(h)
+    assert not [m for m in seen if "TRY_CAST" in m], seen
+
+
 def test_round_with_digits_casts_to_numeric():
     # Postgres has no round(double precision, int)
     out = t("SELECT ROUND(capacity_used * 1.0 / capacity_total, 2) FROM orbits_dev.metrics_current")

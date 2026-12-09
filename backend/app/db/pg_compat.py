@@ -19,7 +19,8 @@ once (sqlglot, cached) before it runs:
     and a parameter compared/assigned to one is cast int -> boolean
   - dbo.X -> <PG_SOURCE_SCHEMA>."X" (the other teams' shared tables), USM -> DB_SCHEMA
   - UPDATE/DELETE TOP (n) -> ... WHERE ctid IN (SELECT ctid ... LIMIT n)
-  - TRY_CAST(x AS <date/time or number>) -> a regex-guarded CASE that yields NULL, not an
+  - TRY_CAST(x AS <date/time or number>) (also TRY_CONVERT(type, x) and TRY_PARSE(x AS type))
+    -> a regex-guarded CASE that yields NULL, not an
     error, for text that doesn't parse (Postgres' CAST is strict)
   - ROUND(x, n) -> ROUND(CAST(x AS NUMERIC), n) (Postgres has no round(double, int))
   - <datetime> +/- <number> -> +/- that many days as an interval
@@ -344,7 +345,35 @@ def _try_cast_expr(node: exp.TryCast) -> Optional[exp.Expression]:
     return case
 
 
+def _as_try_cast(tree: exp.Expression) -> exp.Expression:
+    """The other NULL-on-failure conversions, as TRY_CAST so they get the same guard:
+    (plain CONVERT becomes an explicit strict CAST)
+    TRY_CONVERT(type, x) (sqlglot: a safe Convert) and TRY_PARSE(x AS type). Left
+    alone, sqlglot turns TRY_CONVERT into a strict CAST (logging "TRY_CAST is
+    unsupported") and passes TRY_PARSE through to Postgres, which has no such function.
+    A styled TRY_CONVERT(type, x, style) is parsed into a format conversion and isn't
+    a Convert node here."""
+    for node in reversed(list(tree.find_all(exp.Convert))):
+        if node.args.get("style") is not None or not isinstance(node.this, exp.DataType):
+            continue
+        # Plain CONVERT(type, x) is a strict CAST. Made explicit here because sqlglot
+        # builds an internal TRY_CAST for it, which also logs "TRY_CAST is unsupported".
+        kind = exp.TryCast if node.args.get("safe") else exp.Cast
+        node.replace(kind(this=node.expression.copy(), to=node.this.copy()))
+    for node in reversed(list(tree.find_all(exp.Anonymous))):
+        args = node.expressions
+        if (str(node.this).upper() == "TRY_PARSE" and len(args) == 1
+                and isinstance(args[0], exp.Alias) and args[0].alias):
+            try:
+                to = exp.DataType.build(args[0].alias, dialect="tsql")
+            except Exception:
+                continue
+            node.replace(exp.TryCast(this=args[0].this.copy(), to=to))
+    return tree
+
+
 def _fix_try_cast(tree: exp.Expression) -> exp.Expression:
+    tree = _as_try_cast(tree)
     for node in reversed(list(tree.find_all(exp.TryCast))):
         new = _try_cast_expr(node)
         # No guard for this type/operand: a plain (strict) CAST, as sqlglot would emit.
