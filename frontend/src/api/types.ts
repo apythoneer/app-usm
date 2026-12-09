@@ -167,7 +167,9 @@ export interface Alert {
   datadog_notified?: string
   datadog_event_id?: string
   datadog_event_url?: string
-  /** Sent to Datadog at some point (datadog_notified is cleared once the recovery is sent). */
+  /** When the Datadog recovery event was sent (absent while the event is open). */
+  datadog_resolved?: string
+  /** Sent to Datadog at some point (older recovered alerts have no datadog_notified). */
   datadog_paged?: boolean
   occurrence_count?: number
   event_occurrences?: number

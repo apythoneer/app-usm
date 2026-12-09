@@ -64,7 +64,11 @@ def test_datadog_paged_survives_the_recovery():
     base = {"id": 1, "array_name": "a1", "vendor": "pure", "severity": "critical"}
     assert not api._row_to_alert(base).datadog_paged
     assert api._row_to_alert({**base, "datadog_notified": "2026-12-08 10:00:00"}).datadog_paged
-    # recovery sent: datadog_notified cleared, the event id / link stay
+    # recovery sent now: the send time stays and datadog_resolved is stamped
+    now = api._row_to_alert({**base, "resolved": 1, "datadog_notified": "2026-12-08 10:00:00",
+                             "datadog_resolved": "2026-12-08 11:00:00"})
+    assert now.datadog_paged and now.datadog_notified and now.datadog_resolved
+    # recovered before datadog_resolved existed: datadog_notified was cleared, id / link stay
     recovered = api._row_to_alert({**base, "resolved": 1, "datadog_notified": None,
                                    "datadog_event_id": "7712", "datadog_event_url": ""})
     assert recovered.datadog_paged and recovered.datadog_notified is None

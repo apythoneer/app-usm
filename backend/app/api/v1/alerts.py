@@ -22,9 +22,9 @@ ALERT_SORT_COLS = {
     "event_occurrences",
 }
 
-# "Paged to Datadog": datadog_notified is stamped when the event is sent and
-# cleared again once the recovery ('ok') event is sent (push_datadog_resolutions),
-# so a resolved alert that paged keeps only its event id / link.
+# "Paged to Datadog": datadog_notified is stamped when the event is sent and kept
+# after the recovery (datadog_resolved). Alerts recovered before datadog_resolved
+# existed had datadog_notified cleared and keep only their event id / link.
 PAGED_SQL = (
     "(m.datadog_notified IS NOT NULL OR COALESCE(m.datadog_event_id, '') <> '' "
     "OR COALESCE(m.datadog_event_url, '') <> '')"
@@ -190,6 +190,7 @@ def _row_to_alert(row: dict) -> AlertSchema:
         datadog_notified=iso_utc(row.get("datadog_notified")),
         datadog_event_id=row.get("datadog_event_id"),
         datadog_event_url=row.get("datadog_event_url"),
+        datadog_resolved=iso_utc(row.get("datadog_resolved")),
         datadog_paged=bool(row.get("datadog_notified") or row.get("datadog_event_id")
                            or row.get("datadog_event_url")),
         occurrence_count=row.get("occurrence_count") or 1,

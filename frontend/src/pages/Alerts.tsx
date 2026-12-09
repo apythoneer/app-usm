@@ -45,11 +45,17 @@ function fmtDuration(opened?: string | null, closed?: string | null, active?: bo
 
 const DD_TICKET_NOTE = 'Datadog correlation opens a ServiceNow incident (or adds it to one already open)'
 
+// Recovery state of a paged alert. datadog_resolved = when the 'ok' event went out;
+// alerts recovered before that column existed have neither timestamp.
+function ddRecovery(a: Alert): string {
+  if (!a.resolved) return ''
+  if (a.datadog_resolved) return `recovery sent ${fmtTs(a.datadog_resolved)}`
+  return a.datadog_notified ? 'recovery not sent yet (retried each collection)' : 'recovery sent when it cleared'
+}
+
 function ddTooltip(a: Alert): string {
   const sent = a.datadog_notified ? `Sent to Datadog ${fmtTs(a.datadog_notified)}` : 'Sent to Datadog'
-  const rec = a.resolved
-    ? (a.datadog_notified ? ' · recovery not sent yet (retried each collection)' : ' · recovery sent when it cleared')
-    : ''
+  const rec = a.resolved ? ` · ${ddRecovery(a)}` : ''
   return `${sent}${rec} — ${DD_TICKET_NOTE}. The incident number isn't shown here yet.`
 }
 
@@ -175,9 +181,7 @@ function AlertDetail({ alert, colSpan }: { alert: Alert; colSpan: number }) {
               ? <>
                   <span className="text-violet-300">
                     {alert.datadog_notified ? `Sent ${fmtTs(alert.datadog_notified)}` : 'Sent'}
-                    {alert.resolved && (alert.datadog_notified
-                      ? <span className="text-gray-400"> · recovery not sent yet (retried each collection)</span>
-                      : <span className="text-gray-400"> · recovery sent when it cleared</span>)}
+                    {alert.resolved && <span className="text-gray-400"> · {ddRecovery(alert)}</span>}
                   </span>
                   {alert.datadog_event_url && <>
                     {' · '}

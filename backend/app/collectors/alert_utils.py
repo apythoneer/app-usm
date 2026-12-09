@@ -528,11 +528,13 @@ def dispatch_datadog_new(schema: str, vendor: str, alerts: List[dict]) -> int:
         try:
             with get_db_cursor() as cur:
                 cur.execute(
-                    f"SELECT datadog_notified FROM {schema}.messages WITH (NOLOCK) "
+                    f"SELECT datadog_notified, datadog_resolved FROM {schema}.messages WITH (NOLOCK) "
                     f"WHERE array_name=? AND message_id=?", (arr, mid),
                 )
                 row = cur.fetchone()
-            if row and row[0]:
+            # Skip while its Datadog event is still open; once the recovery was sent,
+            # a re-opened alert pages again (as before datadog_resolved existed).
+            if row and row[0] and not (len(row) > 1 and row[1]):
                 continue
         except Exception:
             pass
@@ -545,7 +547,7 @@ def dispatch_datadog_new(schema: str, vendor: str, alerts: List[dict]) -> int:
                 with get_db_cursor() as cur:
                     cur.execute(
                         f"UPDATE {schema}.messages SET datadog_notified=GETDATE(), "
-                        f"datadog_event_id=?, datadog_event_url=? "
+                        f"datadog_resolved=NULL, datadog_event_id=?, datadog_event_url=? "
                         f"WHERE array_name=? AND message_id=?",
                         (event_id, event_url, arr, mid),
                     )
@@ -558,12 +560,13 @@ def dispatch_datadog_new(schema: str, vendor: str, alerts: List[dict]) -> int:
 def push_datadog_resolutions(schema: str, array_name: str, vendor: str) -> int:
     """Send a Datadog 'ok' (resolve) event for every alert of <array_name>/<vendor>
     that USM has marked resolved but still carries an open Datadog event
-    (datadog_notified IS NOT NULL). On a successful resolve post, clear the flag so
-    it is never pushed again. Returns the number resolved in Datadog.
+    (datadog_notified set, datadog_resolved NULL). On a successful resolve post, stamp
+    datadog_resolved so it is never pushed again; datadog_notified (the send time) is
+    kept for the Alerts page. Returns the number resolved in Datadog.
 
     Call this AFTER resolution has been committed (its own short cursors, so a slow
     Datadog POST never holds the collector's transaction open). No-op unless Datadog
-    is enabled. Non-fatal — a failed post just leaves the flag set to retry next cycle.
+    is enabled. Non-fatal — a failed post leaves datadog_resolved NULL to retry next cycle.
     """
     from app.core.config import get_settings
     if not get_settings().datadog_enabled:
@@ -576,7 +579,7 @@ def push_datadog_resolutions(schema: str, array_name: str, vendor: str) -> int:
             cur.execute(
                 f"""SELECT message_id, event, severity, component_type FROM {schema}.messages WITH (NOLOCK)
                     WHERE array_name=? AND vendor=? AND resolved=1
-                      AND datadog_notified IS NOT NULL""",
+                      AND datadog_notified IS NOT NULL AND datadog_resolved IS NULL""",
                 (array_name, vendor),
             )
             pending = cur.fetchall()
@@ -595,7 +598,7 @@ def push_datadog_resolutions(schema: str, array_name: str, vendor: str) -> int:
                                      location=location):
                 with get_db_cursor() as cur:
                     cur.execute(
-                        f"UPDATE {schema}.messages SET datadog_notified=NULL "
+                        f"UPDATE {schema}.messages SET datadog_resolved=GETDATE() "
                         f"WHERE array_name=? AND vendor=? AND message_id=?",
                         (array_name, vendor, message_id),
                     )

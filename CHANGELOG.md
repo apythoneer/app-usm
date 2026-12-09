@@ -147,9 +147,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Alert detail shows who resolved it and where it went.** The Status field says
   "by Auto (cleared on array)", because the collector resolves every alert when the array
   stops reporting it; nobody resolves alerts by hand. The Datadog field gives the send
-  time and whether the recovery was sent, or says the alert wasn't paged. Alerts now
-  carry `datadog_paged`, which stays true after the recovery clears `datadog_notified`,
-  so resolved alerts that paged still show as paged.
+  time and when the recovery was sent, or says the alert wasn't paged. The send time is
+  now kept after the recovery: a new `messages.datadog_resolved` column (added at
+  startup on both engines) records when the recovery went out, instead of clearing
+  `datadog_notified`. A re-opened alert still pages again once its recovery was sent.
+  Alerts also carry `datadog_paged`, true for alerts recovered before this change too.
 - **Collector status tells the truth: ok / stale / failed, with the real reason** (#132).
   - A run that fetched nothing new (metrics with no capacity, an empty volume list from a
     partial collect, an alert fetch that failed) used to count as success. It is now **stale**:
