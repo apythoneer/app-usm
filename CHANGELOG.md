@@ -133,7 +133,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Changed
-- **Capacity: the 25% reserve is visible, and effective capacity has its own view.**
+- **Capacity: the 25% reserve is visible, and effective capacity has its own view** (#142).
   - The Capacity Trend (top of `/capacity`) and the Used · Free · Reserve by Platform/Cloud
     bars now split vendor usable into **Used**, **Free (effective)** and **Reserve (25%)**
     (magenta), instead of one "Free" that hid the reserve. The trend tooltip also gives
