@@ -65,7 +65,9 @@ class HPEAlertsCollector(BaseCollector):
         # bounded recent window (the server-side ?query= filter hangs the WSAPI, so
         # window by minutes and filter client-side). The log only retains ~2 weeks.
         window_min = max(settings.hpe_alert_lookback_days, 1) * 24 * 60
-        data = self.client.get(f"eventlog/minutes:{window_min}")
+        # The event log is slow on busy arrays (60-90s) — give it its own timeout.
+        data = self.client.get(f"eventlog/minutes:{window_min}",
+                               timeout=settings.hpe_eventlog_timeout)
         fetch_ok = data is not None
         for evt in (data or {}).get("members", []):
             if evt.get("category") != _CATEGORY_ALERT:

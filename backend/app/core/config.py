@@ -227,6 +227,10 @@ class Settings(BaseSettings):
     # this many days of the log and keep category==ALERT entries. The log only
     # retains ~2 weeks, so a value past that just returns everything available.
     hpe_alert_lookback_days: int = Field(default=30, alias="HPE_ALERT_LOOKBACK_DAYS")
+    # Read timeout (s) for that event-log pull. Busy arrays take 60-90s to answer it
+    # (09rw: ~49k events in ~88s; 3vbe: ~60s even when nearly empty), so the
+    # client's 60s default timed out every cycle and alerts went stale.
+    hpe_eventlog_timeout: int = Field(default=180, alias="HPE_EVENTLOG_TIMEOUT")
     # Hitachi VSP SIM alerts accumulate (up to 10240) and never drop off, so we keep
     # only alerts within this recent window as "active"; older ones age out (and the
     # absence-based resolver clears them). Same idea as the HPE event log.

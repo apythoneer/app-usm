@@ -11,6 +11,9 @@ from typing import Optional, Any, Dict, List
 
 from app.services.keepass import get_credentials
 from app.core.config import get_settings
+from app.collectors.base import (
+    describe_credential_error, describe_http_status, describe_request_error, missing_credentials,
+)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -44,23 +47,29 @@ class NetAppClient:
         ]
         self.host = self._hosts[0] if self._hosts else array_name
         self.base_url = f"https://{self.host}/api"
+        # Why the last authenticate()/get() failed; BaseCollector reports it
+        # instead of a blanket "Authentication failed".
+        self.last_error: Optional[str] = None
         self.session: Optional[requests.Session] = None
 
 
     def authenticate(self) -> bool:
         """Authenticate using Basic Auth, trying each candidate host in turn."""
+        self.last_error = None
         try:
             creds = get_credentials(self.cred_key)
             username = creds.get("username") or ""
             password = creds.get("password") or ""
             if not username or not password:
+                self.last_error = missing_credentials(self.cred_key)
                 logger.error(f"[{self.array_name}] Missing username/password from KeePass key '{self.cred_key}'")
                 return False
         except Exception as e:
+            self.last_error = describe_credential_error(e, self.cred_key)
             logger.error(f"[{self.array_name}] KeePass error for '{self.cred_key}': {e}")
             return False
 
-        last_reason = None
+        reasons: List[str] = []
         for host in self._hosts:
             base_url = f"https://{host}/api"
             session = requests.Session()
@@ -79,24 +88,19 @@ class NetAppClient:
                 if resp.status_code in (401, 403):
                     # Credentials rejected — the box is reachable, so trying other
                     # hosts with the same creds is pointless. Stop here.
+                    self.last_error = describe_http_status(resp.status_code, host)
                     logger.error(
                         f"[{self.array_name}] Credentials rejected (HTTP {resp.status_code}) "
                         f"by {host} — check KeePass entry '{self.cred_key}'"
                     )
                     return False
-                last_reason = f"HTTP {resp.status_code} from {host}"
-            except requests.exceptions.ConnectionError as e:
-                last_reason = ("DNS did not resolve" if "gaierror" in repr(e)
-                               or "Name or service" in str(e) else "host unreachable") + f" ({host})"
-                continue  # try the next candidate host
-            except requests.exceptions.Timeout:
-                last_reason = f"timeout ({host})"
-                continue
+                reasons.append(describe_http_status(resp.status_code, host, "GET cluster"))
             except Exception as e:
-                last_reason = f"{str(e)[:50]} ({host})"
-                continue
+                reasons.append(describe_request_error(e, host))
+                continue  # try the next candidate host
+        self.last_error = "; ".join(reasons) or "no host to try"
         logger.error(
-            f"[{self.array_name}] Cannot reach any host {self._hosts} ({last_reason}) — "
+            f"[{self.array_name}] Cannot reach any host {self._hosts} ({self.last_error}) — "
             f"connectivity/inventory problem, not credentials. Check array_fqdn / mgmt_ip."
         )
         return False
@@ -113,8 +117,10 @@ class NetAppClient:
             )
             if resp.status_code == 200:
                 return resp.json()
+            self.last_error = describe_http_status(resp.status_code, self.host, f"GET {endpoint}")
             logger.warning(f"[{self.array_name}] GET {endpoint} → HTTP {resp.status_code}")
         except Exception as e:
+            self.last_error = f"GET {endpoint}: " + describe_request_error(e, self.host)
             logger.error(f"[{self.array_name}] GET {endpoint} error: {e}")
         return None
 
