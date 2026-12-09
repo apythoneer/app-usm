@@ -76,7 +76,7 @@ def test_no_scope_and_no_env_lists_pages_nothing():
 
 # ── dispatch ─────────────────────────────────────────────────────────────────
 
-def _dispatch(alerts, scope, groups):
+def _dispatch(alerts, scope, groups, notified=None):
     from app.core.config import get_settings
     st = get_settings()
     cur = FakeCursor({
@@ -84,7 +84,7 @@ def _dispatch(alerts, scope, groups):
                                    ("datadog_paging_since", "2026-12-01T00:00:00+00:00")],
         "datadog_paging_scope": [(json.dumps(scope),)],
         "managed_arrays": list(groups.items()),
-        "SELECT datadog_notified": [],
+        "SELECT datadog_notified": notified or [],
     })
     sent = []
     orig = (session.get_db_cursor, nt.send_datadog_alert, st.datadog_enabled)
@@ -116,6 +116,41 @@ def test_dispatch_skips_alerts_opened_before_switch_on():
     n, sent, _ = _dispatch([_alert(array_name="azpure", opened="2026-11-01T00:00:00+00:00")],
                            SCOPE, {"azpure": "Cloud-AZU-EUS2"})
     assert n == 0 and not sent
+
+
+def test_dispatch_skips_open_event_but_repages_after_recovery():
+    groups = {"azpure": "Cloud-AZU-EUS2"}
+    # Datadog event still open (sent, no recovery yet): never paged twice.
+    n, sent, _ = _dispatch([_alert(array_name="azpure")], SCOPE, groups,
+                           notified=[("2026-12-08 10:05:00", None)])
+    assert n == 0 and not sent
+    # Recovery already sent and the alert re-opened: pages again, clears the recovery.
+    n, sent, cur = _dispatch([_alert(array_name="azpure")], SCOPE, groups,
+                             notified=[("2026-12-08 10:05:00", "2026-12-08 11:00:00")])
+    assert n == 1 and len(sent) == 1
+    assert any("datadog_resolved=NULL" in sql for sql, _ in cur.calls)
+
+
+def test_recovery_keeps_send_time_and_stamps_resolved():
+    from app.core.config import get_settings
+    st = get_settings()
+    cur = FakeCursor({"resolved=1": [(7, "Controller failed", "critical", "controller")],
+                      "managed_arrays": [("azpure", "Cloud-AZU-EUS2")]})
+    orig = (session.get_db_cursor, nt.resolve_datadog_alert, st.datadog_enabled)
+    au._group_cache.clear()
+    au._group_cache_ts = 0.0
+    try:
+        session.get_db_cursor = fake_cursor(cur)
+        nt.resolve_datadog_alert = lambda *a, **kw: {"id": "2"}
+        st.datadog_enabled = True
+        n = au.push_datadog_resolutions("USM", "azpure", "pure")
+    finally:
+        session.get_db_cursor, nt.resolve_datadog_alert, st.datadog_enabled = orig
+    sqls = [sql for sql, _ in cur.calls]
+    assert n == 1
+    assert any("datadog_resolved IS NULL" in q for q in sqls if q.startswith("SELECT message_id"))
+    assert any(q.startswith("UPDATE USM.messages SET datadog_resolved=GETDATE()") for q in sqls)
+    assert not any("datadog_notified=NULL" in q for q in sqls)
 
 
 # ── recovery tags ────────────────────────────────────────────────────────────

@@ -146,6 +146,7 @@ CREATE TABLE IF NOT EXISTS {schema}."{prefix}messages" (
     "last_seen" timestamp DEFAULT (now() AT TIME ZONE 'utc'),
     "datadog_event_id" varchar(120) COLLATE {schema}."{prefix}orbits_sqlserver",
     "datadog_event_url" varchar(300) COLLATE {schema}."{prefix}orbits_sqlserver",
+    "datadog_resolved" timestamp,
     CONSTRAINT "{prefix}pk_messages" PRIMARY KEY ("id")
 );
 

@@ -7,6 +7,8 @@ export const alertsApi = {
     severity?: Severity
     vendor?: string
     resolved?: boolean
+    /** true = only alerts sent to Datadog */
+    paged?: boolean
     limit?: number
     offset?: number
     sort_by?: string

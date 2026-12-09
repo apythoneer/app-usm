@@ -523,6 +523,7 @@ def init_database() -> None:
                 datadog_notified  DATETIME2,
                 datadog_event_id  NVARCHAR(120),
                 datadog_event_url NVARCHAR(300),
+                datadog_resolved  DATETIME2,
                 occurrence_count  INT NOT NULL DEFAULT 1,
                 first_seen        DATETIME2 DEFAULT GETDATE(),
                 last_seen         DATETIME2 DEFAULT GETDATE(),
@@ -636,9 +637,8 @@ def init_database() -> None:
         """)
 
         # Migration: add datadog_notified column to messages if missing.
-        # Timestamp set when an alert is pushed to Datadog (status=error/warn);
-        # cleared once the resolve (status=ok) event is sent, so the resolver
-        # never double-pushes. Mirrors teams_notified.
+        # Timestamp set when an alert is pushed to Datadog (status=error/warn). It is
+        # kept after the recovery; datadog_resolved records that (see below).
         cursor.execute(f"""
             IF NOT EXISTS (
                 SELECT * FROM sys.columns
@@ -667,6 +667,17 @@ def init_database() -> None:
                 AND name = 'datadog_event_url'
             )
             ALTER TABLE {SCHEMA}.messages ADD datadog_event_url NVARCHAR(300) NULL
+        """)
+        # Migration: when the Datadog recovery ('ok') event was sent. An alert still
+        # needs its recovery pushed while datadog_notified is set and this is NULL,
+        # so the send time survives the recovery (it used to be cleared).
+        cursor.execute(f"""
+            IF NOT EXISTS (
+                SELECT * FROM sys.columns
+                WHERE object_id = OBJECT_ID('{SCHEMA}.messages')
+                AND name = 'datadog_resolved'
+            )
+            ALTER TABLE {SCHEMA}.messages ADD datadog_resolved DATETIME2 NULL
         """)
 
         # Migration: controller load metrics (controller_load = CPU/busy %, e.g.
@@ -1272,6 +1283,8 @@ def _init_postgres() -> None:
         managed = f'"{schema}"."{physical_name("managed_arrays")}"'
         cursor.execute_native(f'ALTER TABLE {managed} ADD COLUMN IF NOT EXISTS "collector_zone" '
                               f'varchar(20) COLLATE "{schema}"."{collation}"')
+        messages = f'"{schema}"."{physical_name("messages")}"'
+        cursor.execute_native(f'ALTER TABLE {messages} ADD COLUMN IF NOT EXISTS "datadog_resolved" timestamp')
     # Views over the shared CMS tables: optional (the chat explains without them),
     # and they need SELECT on the source schema, so a failure here isn't fatal.
     for stmt in _pg_statements("postgres_cms_views.sql"):
