@@ -125,6 +125,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Changed
+- **Dashboard drops the performance columns and tiles** (stakeholder feedback). The array
+  table no longer shows IOPS or Latency R/W, and the stat row no longer shows Total IOPS or
+  Avg Latency (R); the remaining six tiles re-flow as 2 / 3 / 6 per row (mobile / md / xl).
+  Performance stays in the per-array detail panel and on Analytics. Frontend only; no API change.
 - **Collector status tells the truth: ok / stale / failed, with the real reason** (#132).
   - A run that fetched nothing new (metrics with no capacity, an empty volume list from a
     partial collect, an alert fetch that failed) used to count as success. It is now **stale**:
