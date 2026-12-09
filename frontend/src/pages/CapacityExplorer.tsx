@@ -230,8 +230,10 @@ export default function CapacityExplorer() {
         )}
 
         {/* KPI row */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <KpiCard label="Arrays" value={String(kpi.n)} />
+          <KpiCard label="Total Usable" value={tb(kpi.totalUsable)}
+            sub={`${tb(Math.max(kpi.totalUsable - kpi.totalUsed, 0))} free`} />
           <KpiCard label="Used" value={tb(kpi.totalUsed)} sub={`of ${tb(kpi.totalUsable)} usable`} />
           <KpiCard label="Used %" value={`${kpi.usedPct.toFixed(1)}%`} sub="used / usable" />
           <KpiCard label="Free %" value={`${kpi.freePct.toFixed(1)}%`} sub="free / usable" />
@@ -284,6 +286,17 @@ export default function CapacityExplorer() {
                 ))}
                 {arrayRows.length === 0 && <tr><td colSpan={4} className="py-4 text-center text-gray-600">No arrays match.</td></tr>}
               </tbody>
+              {arrayRows.length > 0 && (
+                // Totals = the KPI row (same arrays, capacity-weighted Used %).
+                <tfoot className="sticky bottom-0 bg-gray-900">
+                  <tr className="border-t border-gray-700 font-semibold">
+                    <td className="py-1.5 pr-3 text-gray-300">Total ({kpi.n} arrays)</td>
+                    <td className="pr-3 text-right text-gray-200">{tb(kpi.totalUsed)}</td>
+                    <td className="pr-3 text-right text-gray-200">{tb(kpi.totalUsable)}</td>
+                    <td className="text-right text-gray-200">{kpi.usedPct.toFixed(1)}%</td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         </div>
