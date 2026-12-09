@@ -133,8 +133,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Changed
-- **Analytics: Capacity Used removed** (stakeholder review). Capacity lives on the
-  Capacity page.
+- **Analytics: Capacity Used removed, Dell hidden** (stakeholder review). Capacity lives
+  on the Capacity page. Dell arrays (capacity-only) are left out of the Analytics page's
+  vendor dropdown, array list, Top-N ranking and charts (`ANALYTICS_EXCLUDED_VENDORS`);
+  they stay on every other page.
 - **Capacity: Total Usable up front** (stakeholder review). The slicer view at the top of
   `/capacity` gets a **Total Usable** tile (with free TiB) for the current selection, and
   its By Array table a sticky **Total** row (used, usable, capacity-weighted used %).

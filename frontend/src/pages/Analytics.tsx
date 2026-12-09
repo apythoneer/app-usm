@@ -42,6 +42,13 @@ const bwPerSec = (v: number) => `${formatBytes(v)}/s`
 const sumPair = (a?: number | null, b?: number | null) =>
   a == null && b == null ? null : (a ?? 0) + (b ?? 0)
 
+// Vendors left out of this page only (decision from the prod review): Dell
+// arrays report capacity only, so they add nothing to the performance trends.
+// They stay on every other page.
+const ANALYTICS_EXCLUDED_VENDORS = ['dell']
+const isExcludedVendor = (v?: string | null) =>
+  !!v && ANALYTICS_EXCLUDED_VENDORS.includes(v.toLowerCase())
+
 const VENDOR_NAMES: Record<string, string> = {
   pure: 'Pure', netapp: 'NetApp', hpe: 'HPE', dell: 'Dell', hitachi: 'Hitachi',
   oracle: 'Oracle', nimble: 'Nimble', commvault: 'Commvault', veeam: 'Veeam',
@@ -104,11 +111,16 @@ export default function Analytics() {
 
   const metric = METRICS.find((m) => m.key === metricKey) ?? METRICS[0]
 
-  // Array list for filters
-  const { data: arrays = [] } = useQuery<ArraySummary[]>({
+  // Array list for filters — minus ANALYTICS_EXCLUDED_VENDORS, which drops them
+  // from the vendor/group dropdowns, the array list, Top-N and the charts below.
+  const { data: arrayList } = useQuery<ArraySummary[]>({
     queryKey: ['arrays'],
     queryFn: () => arraysApi.list(),
   })
+  const arrays = useMemo(
+    () => (arrayList ?? []).filter((a) => !isExcludedVendor(a.vendor)),
+    [arrayList],
+  )
 
   // Fleet-wide TREND — server-bucketed, all arrays in one query
   const { data: trend, isLoading } = useQuery({
@@ -127,7 +139,14 @@ export default function Analytics() {
     const members = new Set(arrays.map((a) => a.array_name))
     return names.filter((n) => members.has(n))
   }, [trend, arrays])
-  const rawData: TrendPoint[] = trend?.data ?? []
+  // Trend rows for the arrays shown on this page only (excluded vendors and
+  // non-members out), so ranking and "reported by" never count them.
+  const rawData: TrendPoint[] = useMemo(() => {
+    const data = trend?.data ?? []
+    if (arrays.length === 0) return data
+    const shown = new Set(allArrayNames)
+    return data.filter((p) => shown.has(p.array_name))
+  }, [trend, arrays, allArrayNames])
   const bucketMin = trend?.bucket_min ?? 0
 
   const vendors = [...new Set(arrays.map((a) => a.vendor))].sort()
