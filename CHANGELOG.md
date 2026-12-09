@@ -133,7 +133,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Changed
-- **Capacity colours: amber at 65%, red at 75%** (was 75% / 90%, with 70/85 and 85 in a few
+- **Capacity colours: amber at 65%, red at 75%** (#141; was 75% / 90%, with 70/85 and 85 in a few
   places). One definition everywhere — Dashboard, Capacity, capacity explorer, Fleet — applied
   to utilisation of effective usable; the trend chart shows both lines. Configurable for the
   API with `CAPACITY_WARN_PCT` / `CAPACITY_CRIT_PCT`. Teams/Datadog capacity alerts
@@ -204,7 +204,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and it matches the paging scope in Settings → Datadog; Datadog then opens the
   ServiceNow incident, whose number isn't shown in ORBITS yet. A **Paged only** filter
   lists just those alerts (`GET /alerts?paged=true`).
-- **Effective usable capacity: a 25% operating reserve.** Every array's vendor usable
+- **Effective usable capacity: a 25% operating reserve** (#141). Every array's vendor usable
   capacity is now also reported as **effective usable** = usable less
   `CAPACITY_RESERVE_PCT` (default 25; 1 PB usable = 750 TB effective). Utilisation %
   and its colours are measured against effective usable (used / effective usable — it can
