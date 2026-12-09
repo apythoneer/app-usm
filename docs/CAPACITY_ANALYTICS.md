@@ -22,6 +22,35 @@ Two new endpoints (both read-only, run in a threadpool so they don't block the e
 - **Free** = `Usable − Used`
 - **Utilization %** = `Used / Usable × 100`
 
+### Capacity policy: effective usable and the amber/red thresholds
+
+A share of every array's usable capacity is kept free as operating overhead. ORBITS
+reports both figures:
+
+- **Usable (vendor)** — the array's own usable capacity, unchanged (`usable_tb`,
+  `capacity_total_bytes`, `utilization_pct` / `capacity_used_pct` keep their meaning).
+- **Effective usable** = `Usable × (1 − CAPACITY_RESERVE_PCT / 100)`. Default reserve
+  **25%**: 1 PB usable is reported as 750 TB effective usable.
+- **Utilisation** shown in the UI = `Used / Effective usable × 100`. It can exceed 100%
+  (the array is using its reserve); it is shown as is, in red.
+- **Colours**, on that utilisation, everywhere (Dashboard, Capacity, capacity explorer,
+  Fleet): **amber at ≥ 65%**, **red at ≥ 75%** (`CAPACITY_WARN_PCT`, `CAPACITY_CRIT_PCT`).
+- **Headroom and projected full** (Capacity growth summary and forecast) are measured
+  against effective usable: "full" means the reserve is reached; "Now" = already past it.
+
+One backend definition, `backend/app/services/capacity_policy.py` (settings in
+`app/core/config.py`), used by every capacity endpoint; the frontend mirrors the thresholds
+in `frontend/src/utils/capacity.ts` and reads the reserve from
+`GET /api/v1/analytics/capacity-policy` (also echoed as `capacity_reserve_pct` on the
+capacity responses), so labels show the configured value. The new fields are added next to
+the existing ones: `effective_usable_tb` / `effective_free_tb` /
+`effective_utilization_pct` (breakdown, fleet stats), `effective_usable_bytes` /
+`effective_util_pct` (per-array rows), `effective_*` projection fields (daily trend,
+forecast). The Excel export gains *Effective usable* and *Util % (effective)* columns.
+
+Not affected: the Teams/Datadog capacity alerts (`CAPACITY_ALERT_THRESHOLDS`, default
+80/90/95% of vendor usable) and every alert severity reported by the arrays themselves.
+
 **Data sources:**
 - `metrics_current` — live per-array capacity (joined on `array_name`)
 - `managed_arrays` — vendor + `group_label` (the "cloud" dimension, e.g. *Azure CBS*, *AWS CBS*, *On-Prem*)

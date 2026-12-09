@@ -18,7 +18,7 @@ from app.schemas.array import (
 )
 from app.core.config import get_settings
 from app.collectors import health as health_mod
-from app.services import fleet_scope
+from app.services import capacity_policy, fleet_scope
 
 logger = logging.getLogger("usm.api.arrays")
 router = APIRouter(prefix="/arrays", tags=["arrays"])
@@ -222,6 +222,19 @@ _VALID_VENDORS = {
 }
 
 
+def _effective(row: dict) -> dict:
+    """Capacity-policy fields for a metrics_current row (services/capacity_policy):
+    effective usable (vendor usable less the reserve) and used / that."""
+    total = row.get("capacity_total")
+    eff = capacity_policy.effective_usable(total) if total is not None else None
+    pct = capacity_policy.array_effective_util_pct(
+        row.get("capacity_used"), total, row.get("capacity_used_pct"))
+    return {
+        "effective_usable_bytes": int(eff) if eff is not None else None,
+        "effective_util_pct": round(pct, 2) if pct is not None else None,
+    }
+
+
 def _row_to_table(row: dict) -> ArrayTableRow:
     vendor = row.get("vendor") or "unknown"
     if vendor not in _VALID_VENDORS:
@@ -241,6 +254,7 @@ def _row_to_table(row: dict) -> ArrayTableRow:
         capacity_total_bytes=row.get("capacity_total"),
         snapshot_space_bytes=row.get("snapshot_space"),
         capacity_used_pct=row.get("capacity_used_pct"),
+        **_effective(row),
         data_reduction=row.get("data_reduction"),
         total_volumes=row.get("total_volumes") or 0,
         total_hosts=row.get("total_hosts") or 0,
@@ -262,6 +276,7 @@ def _row_to_summary(row: dict, meta: dict) -> ArraySummary:
         group=m.get("group"),
         capacity_total_bytes=row.get("capacity_total"),
         capacity_used_pct=row.get("capacity_used_pct"),
+        **_effective(row),
         data_reduction=row.get("data_reduction"),
         total_iops=_total_iops(row),
         read_latency_us=row.get("read_latency_us"),
@@ -305,6 +320,7 @@ def _row_to_metrics(row: dict, meta: dict) -> ArrayMetrics:
         capacity_total_bytes=row.get("capacity_total"),
         capacity_used_bytes=row.get("capacity_used"),
         capacity_used_pct=row.get("capacity_used_pct"),
+        **_effective(row),
         data_reduction=row.get("data_reduction"),
         total_reduction=row.get("total_reduction"),
         shared_space_bytes=row.get("shared_space"),

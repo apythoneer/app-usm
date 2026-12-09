@@ -36,6 +36,10 @@ class ArrayMetrics(BaseModel):
     capacity_total_bytes: Optional[int] = None
     capacity_used_bytes: Optional[int] = None
     capacity_used_pct: Optional[float] = None
+    # Capacity policy (services/capacity_policy): usable less the operating reserve
+    # (CAPACITY_RESERVE_PCT), and used / that * 100 — may exceed 100.
+    effective_usable_bytes: Optional[int] = None
+    effective_util_pct: Optional[float] = None
     data_reduction: Optional[float] = None
     total_reduction: Optional[float] = None
     shared_space_bytes: Optional[int] = None
@@ -68,6 +72,10 @@ class ArraySummary(BaseModel):
     group: Optional[str] = None          # cloud/site group from arrays.txt column 3
     capacity_total_bytes: Optional[int] = None
     capacity_used_pct: Optional[float] = None
+    # Capacity policy (services/capacity_policy): usable less the operating reserve
+    # (CAPACITY_RESERVE_PCT), and used / that * 100 — may exceed 100.
+    effective_usable_bytes: Optional[int] = None
+    effective_util_pct: Optional[float] = None
     data_reduction: Optional[float] = None
     total_iops: Optional[float] = None
     read_latency_us: Optional[float] = None
@@ -98,6 +106,10 @@ class ArrayTableRow(BaseModel):
     capacity_total_bytes: Optional[int] = None   # usable (presented) capacity
     snapshot_space_bytes: Optional[int] = None
     capacity_used_pct: Optional[float] = None
+    # Capacity policy (services/capacity_policy): usable less the operating reserve
+    # (CAPACITY_RESERVE_PCT), and used / that * 100 — may exceed 100.
+    effective_usable_bytes: Optional[int] = None
+    effective_util_pct: Optional[float] = None
     data_reduction: Optional[float] = None
     total_volumes: int = 0
     total_hosts: int = 0

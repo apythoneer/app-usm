@@ -1,3 +1,5 @@
+import { capacityBarClass } from './capacity'
+
 // ── Capacity units ──────────────────────────────────────────────────────────
 // Every capacity the API returns is BINARY: `*_bytes` are bytes and every `*_tb`
 // field is TiB (bytes / 2^40). So all sizes render with base 1024 and IEC labels
@@ -80,9 +82,8 @@ export function severityBg(severity?: string): string {
   }
 }
 
+/** Utilisation bar fill — thresholds live in utils/capacity.ts (one definition).
+ *  Pass the EFFECTIVE utilisation (used / effective usable). */
 export function usedPctColor(pct?: number | null): string {
-  if (pct == null) return 'bg-gray-600'
-  if (pct >= 90) return 'bg-red-500'
-  if (pct >= 75) return 'bg-yellow-500'
-  return 'bg-brand-500'
+  return capacityBarClass(pct)
 }

@@ -11,6 +11,7 @@ from typing import List, Optional
 
 from app.db.session import get_db_cursor, rows_to_dicts
 from app.core.config import get_settings
+from app.services import capacity_policy
 
 settings = get_settings()
 SCHEMA = settings.db_schema
@@ -84,6 +85,12 @@ def compute_daily_trend(days: int) -> dict:
             "avg_data_reduction": round(float(r.get("avg_data_reduction") or 0), 2),
             "total_arrays": int(r.get("total_arrays") or 0),
         })
+    # Capacity policy, derived at read time (daily_stats stores vendor usable):
+    # effective usable = usable less the reserve; utilisation against it.
+    for p in full:
+        eff_pct = capacity_policy.effective_util_pct(p["total_used_tb"], p["total_capacity_tb"])
+        p["effective_capacity_tb"] = round(capacity_policy.effective_usable(p["total_capacity_tb"]), 2)
+        p["effective_utilization_pct"] = round(eff_pct, 1) if eff_pct is not None else None
 
     # Chart data = the requested window (most recent `days` points).
     out = full[-days:] if days < len(full) else full
@@ -102,6 +109,14 @@ def compute_daily_trend(days: int) -> dict:
         "days_to_full": None,
         "projected_full_date": None,
         "trend": "stable",  # growing | declining | stable
+        # Same projection against EFFECTIVE usable (usable less the reserve) —
+        # what the Capacity page shows. The fields above stay vendor-usable based
+        # (the fleet projected-full capacity alert reads them).
+        "capacity_reserve_pct": capacity_policy.reserve_pct(),
+        "effective_usable_tb": round(capacity_policy.effective_usable(full[-1]["total_capacity_tb"]), 2) if full else 0.0,
+        "effective_headroom_tb": 0.0,
+        "effective_days_to_full": None,
+        "effective_projected_full_date": None,
     }
     if len(proj_points) >= 2:
         first_used = proj_used[0]
@@ -130,6 +145,8 @@ def compute_daily_trend(days: int) -> dict:
             projection["trend"] = "declining"
         else:
             projection["trend"] = "stable"
+        projection.update(capacity_policy.effective_projection(
+            last_used, usable, slope, STABLE_SLOPE_TB_PER_DAY))
 
     return {
         "data": out,
@@ -219,6 +236,17 @@ def forecast_capacity(array_name: Optional[str] = None,
         "projected_change_tb": None,
         "caveat": _caveat(len(series), max(len(series) - 1, 0)),
         "error": None,
+        # The same forecast against EFFECTIVE usable (usable less the reserve,
+        # services/capacity_policy); the UI shows these.
+        "capacity_reserve_pct": capacity_policy.reserve_pct(),
+        "effective_usable_tb": round(capacity_policy.effective_usable(usable), 2),
+        "effective_current_pct": (
+            round(capacity_policy.effective_util_pct(used[-1], usable), 1)
+            if used and usable > 0 else None),
+        "effective_headroom_tb": None,
+        "effective_days_to_full": None,
+        "effective_projected_full_date": None,
+        "effective_projected_pct": None,
     }
     if len(used) < 2:
         result["error"] = f"No usable history for {scope} yet to project from."
@@ -235,6 +263,10 @@ def forecast_capacity(array_name: Optional[str] = None,
         d2f = int(round(headroom / slope))
         result["days_to_full"] = d2f
         result["projected_full_date"] = (datetime.now() + timedelta(days=d2f)).strftime("%Y-%m-%d")
+    if usable > 0:
+        eff = capacity_policy.effective_projection(cur_used, usable, slope, STABLE_SLOPE_TB_PER_DAY)
+        for k in ("effective_headroom_tb", "effective_days_to_full", "effective_projected_full_date"):
+            result[k] = eff[k]
 
     if target_date:
         try:
@@ -248,5 +280,7 @@ def forecast_capacity(array_name: Optional[str] = None,
         result["projected_used_tb"] = round(proj_used, 2)
         result["projected_change_tb"] = round(proj_used - cur_used, 2)
         result["projected_pct"] = round(min(proj_used / usable * 100, 999), 1) if usable > 0 else None
+        eff_pct = capacity_policy.effective_util_pct(proj_used, usable) if usable > 0 else None
+        result["effective_projected_pct"] = round(min(eff_pct, 999), 1) if eff_pct is not None else None
 
     return result

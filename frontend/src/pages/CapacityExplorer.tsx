@@ -7,6 +7,9 @@ import {
 import { arraysApi } from '@/api/arrays'
 import { formatTB as tb, formatTBTick as tbTick } from '@/utils/formatters'
 import type { CapacityHistoryResponse, CapacityHistoryPoint } from '@/api/types'
+import {
+  DEFAULT_CAPACITY_RESERVE_PCT, capacityTextClass, effectiveUsable, effectiveUtilPct, reserveTooltip,
+} from '@/utils/capacity'
 
 // Match the dashboard's existing recharts palette (the brand here). Used vs Free
 // are components of the SAME measure (TiB), so a stacked area is one measure split
@@ -59,6 +62,8 @@ export default function CapacityExplorer() {
     [data, members],
   )
   const points = data?.points ?? []
+  // Utilisation is measured against effective usable (usable less this reserve).
+  const reserve = data?.capacity_reserve_pct ?? DEFAULT_CAPACITY_RESERVE_PCT
 
   const vendors = useMemo(() => [...new Set(arrays.map(a => a.vendor))].sort(), [arrays])
   const models = useMemo(() => [...new Set(arrays.map(a => a.model).filter(Boolean))].sort(), [arrays])
@@ -121,22 +126,23 @@ export default function CapacityExplorer() {
   }, [points, selected])
 
   // KPIs = the chart's last point. Utilisation is capacity-weighted
-  // (sum used / sum usable), not a mean of per-array percentages.
+  // (sum used / sum EFFECTIVE usable), not a mean of per-array percentages.
   const kpi = useMemo(() => {
     const rows = [...lastByArray.values()]
     const n = rows.length
     const totalUsed = rows.reduce((s, r) => s + r.used_tb, 0)
     const totalUsable = rows.reduce((s, r) => s + r.total_tb, 0)
-    const usedPct = totalUsable > 0 ? (totalUsed / totalUsable) * 100 : 0
-    return { n, totalUsed, totalUsable, usedPct, freePct: totalUsable > 0 ? 100 - usedPct : 0 }
-  }, [lastByArray])
+    const usedPct = effectiveUtilPct(totalUsed, totalUsable, reserve) ?? 0
+    return { n, totalUsed, totalUsable, usedPct, freePct: totalUsable > 0 ? Math.max(100 - usedPct, 0) : 0 }
+  }, [lastByArray, reserve])
 
   // per-array list (latest), busiest first
   const arrayRows = useMemo(() => {
     return [...lastByArray.entries()]
-      .map(([a, p]) => ({ a, used_tb: p.used_tb, total_tb: p.total_tb, used_pct: p.used_pct }))
+      .map(([a, p]) => ({ a, used_tb: p.used_tb, total_tb: p.total_tb, used_pct: p.used_pct,
+                          eff_pct: effectiveUtilPct(p.used_tb, p.total_tb, reserve) ?? 0 }))
       .sort((x, y) => y.used_tb - x.used_tb)
-  }, [lastByArray])
+  }, [lastByArray, reserve])
 
   function toggleGroup(g: string) {
     setGroups(prev => { const n = new Set(prev); n.has(g) ? n.delete(g) : n.add(g); return n })
@@ -233,10 +239,10 @@ export default function CapacityExplorer() {
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <KpiCard label="Arrays" value={String(kpi.n)} />
           <KpiCard label="Total Usable" value={tb(kpi.totalUsable)}
-            sub={`${tb(Math.max(kpi.totalUsable - kpi.totalUsed, 0))} free`} />
+            sub={`${tb(Math.max(kpi.totalUsable - kpi.totalUsed, 0))} free · ${tb(effectiveUsable(kpi.totalUsable, reserve))} effective (−${reserve}%)`} />
           <KpiCard label="Used" value={tb(kpi.totalUsed)} sub={`of ${tb(kpi.totalUsable)} usable`} />
-          <KpiCard label="Used %" value={`${kpi.usedPct.toFixed(1)}%`} sub="used / usable" />
-          <KpiCard label="Free %" value={`${kpi.freePct.toFixed(1)}%`} sub="free / usable" />
+          <KpiCard label="Used %" value={`${kpi.usedPct.toFixed(1)}%`} sub={`used / effective usable (−${reserve}%)`} />
+          <KpiCard label="Free %" value={`${kpi.freePct.toFixed(1)}%`} sub="free / effective usable" />
         </div>
 
         {/* Capacity trend */}
@@ -271,7 +277,7 @@ export default function CapacityExplorer() {
           <div className="overflow-x-auto max-h-96 overflow-y-auto">
             <table className="w-full text-xs">
               <thead className="text-gray-500 sticky top-0 bg-gray-900/80">
-                <tr className="text-left"><th className="py-1 pr-3">Array</th><th className="pr-3 text-right">Used</th><th className="pr-3 text-right">Usable</th><th className="text-right">Used %</th></tr>
+                <tr className="text-left"><th className="py-1 pr-3">Array</th><th className="pr-3 text-right">Used</th><th className="pr-3 text-right">Usable</th><th className="text-right" title={reserveTooltip(reserve)}>Used % (eff.)</th></tr>
               </thead>
               <tbody>
                 {arrayRows.map(r => (
@@ -280,20 +286,20 @@ export default function CapacityExplorer() {
                     <td className="pr-3 text-right text-gray-300">{tb(r.used_tb)}</td>
                     <td className="pr-3 text-right text-gray-400">{tb(r.total_tb)}</td>
                     <td className="text-right">
-                      <span className={r.used_pct >= 85 ? 'text-red-400' : r.used_pct >= 70 ? 'text-amber-400' : 'text-gray-300'}>{r.used_pct.toFixed(1)}%</span>
+                      <span className={capacityTextClass(r.eff_pct)} title={`${r.used_pct.toFixed(1)}% of vendor usable`}>{r.eff_pct.toFixed(1)}%</span>
                     </td>
                   </tr>
                 ))}
                 {arrayRows.length === 0 && <tr><td colSpan={4} className="py-4 text-center text-gray-600">No arrays match.</td></tr>}
               </tbody>
               {arrayRows.length > 0 && (
-                // Totals = the KPI row (same arrays, capacity-weighted Used %).
+                // Totals = the KPI row (same arrays, capacity-weighted Used % of effective usable).
                 <tfoot className="sticky bottom-0 bg-gray-900">
                   <tr className="border-t border-gray-700 font-semibold">
                     <td className="py-1.5 pr-3 text-gray-300">Total ({kpi.n} arrays)</td>
                     <td className="pr-3 text-right text-gray-200">{tb(kpi.totalUsed)}</td>
                     <td className="pr-3 text-right text-gray-200">{tb(kpi.totalUsable)}</td>
-                    <td className="text-right text-gray-200">{kpi.usedPct.toFixed(1)}%</td>
+                    <td className={`text-right ${capacityTextClass(kpi.usedPct)}`}>{kpi.usedPct.toFixed(1)}%</td>
                   </tr>
                 </tfoot>
               )}

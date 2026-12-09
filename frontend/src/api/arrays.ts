@@ -4,6 +4,7 @@ import type {
   FleetStats, FleetHistoryResponse, FleetTrendResponse, FleetOverviewResponse,
   CapacityBreakdown, ArrayGrowth, DailyTrendResponse, TopGrowersResponse, CapacityHistoryResponse,
   VolumeHistoryCoverage, VolumeGrowth, TopVolumeGrowersResponse, CapacityForecast,
+  CapacityPolicy,
 } from './types'
 
 
@@ -55,6 +56,10 @@ export const arraysApi = {
 
   fleetOverview: () =>
     apiClient.get<FleetOverviewResponse>('/analytics/fleet-overview').then((r) => r.data),
+
+  // Capacity reserve % + amber/red utilisation thresholds (utils/capacity.ts).
+  capacityPolicy: () =>
+    apiClient.get<CapacityPolicy>('/analytics/capacity-policy').then((r) => r.data),
 
   capacityBreakdown: () =>
     apiClient.get<CapacityBreakdown>('/analytics/capacity-breakdown').then((r) => r.data),

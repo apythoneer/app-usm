@@ -49,6 +49,7 @@ from typing import Dict, Iterable, List, Optional
 
 from app.collectors import health as health_mod
 from app.core.config import get_settings
+from app.services import capacity_policy
 from app.db.session import get_db_cursor, rows_to_dicts
 
 logger = logging.getLogger("usm.fleet_scope")
@@ -313,6 +314,9 @@ def capacity_totals(rows: Iterable[dict]) -> dict:
         "total_capacity_tb": total / TIB,
         "total_used_tb": used / TIB,
         "utilization_pct": (used / total * 100.0) if total > 0 else None,
+        # capacity policy: usable less the operating reserve, and used / that
+        "effective_usable_tb": capacity_policy.effective_usable(total) / TIB,
+        "effective_utilization_pct": capacity_policy.effective_util_pct(used, total),
         "avg_data_reduction": (sum(d * u for d, u in dr_pairs) / dr_w) if dr_w > 0 else None,
     }
 
@@ -365,6 +369,11 @@ def fleet_summary(scope: Optional[FleetScope] = None) -> dict:
         "utilization_pct": cap["utilization_pct"],
         # kept for older clients: now the same capacity-weighted figure
         "avg_utilization_pct": cap["utilization_pct"],
+        # capacity policy (services/capacity_policy): usable less the reserve;
+        # utilisation against it is what the UI shows and colours
+        "effective_usable_tb": cap["effective_usable_tb"],
+        "effective_utilization_pct": cap["effective_utilization_pct"],
+        "capacity_reserve_pct": capacity_policy.reserve_pct(),
         "avg_data_reduction": cap["avg_data_reduction"],
         # performance (reporting arrays; zeros = "not reported", ignored)
         "total_iops": int(total_iops),

@@ -10,6 +10,8 @@ export interface ArraySummary {
   group?: string               // cloud/site label from arrays.txt (aws | azure | gcp | on-prem | etc.)
   capacity_total_bytes?: number
   capacity_used_pct?: number
+  effective_usable_bytes?: number | null   // usable less the capacity reserve (utils/capacity.ts)
+  effective_util_pct?: number | null       // used / effective usable — may exceed 100
   data_reduction?: number
   total_iops?: number
   read_latency_us?: number
@@ -56,6 +58,8 @@ export interface ArrayTableRow {
   capacity_total_bytes?: number   // usable (presented) capacity
   snapshot_space_bytes?: number
   capacity_used_pct?: number
+  effective_usable_bytes?: number | null   // usable less the capacity reserve (utils/capacity.ts)
+  effective_util_pct?: number | null       // used / effective usable — may exceed 100
   data_reduction?: number
   total_volumes: number
   total_hosts: number
@@ -106,6 +110,9 @@ export interface FleetStats {
   total_used_tb?: number            // TiB
   utilization_pct?: number | null   // used / usable (capacity-weighted)
   avg_utilization_pct?: number | null // same value, kept for older clients
+  effective_usable_tb?: number | null       // usable less the capacity reserve
+  effective_utilization_pct?: number | null // used / effective usable — what the UI shows
+  capacity_reserve_pct?: number
   total_iops?: number
   avg_read_latency_us?: number | null
   avg_write_latency_us?: number | null
@@ -295,7 +302,10 @@ export interface CapacityBucket {
   used_tb: number
   free_tb: number
   allocated_tb: number
-  utilization_pct: number
+  utilization_pct: number              // used / vendor usable
+  effective_usable_tb?: number         // usable less the capacity reserve
+  effective_free_tb?: number
+  effective_utilization_pct?: number   // used / effective usable — may exceed 100
 }
 
 export interface VendorBucket extends CapacityBucket { vendor: string }
@@ -307,6 +317,7 @@ export interface CapacityBreakdown {
     stale_arrays?: number            // left out of the totals (older than freshness_hours)
     never_collected_arrays?: number
     freshness_hours?: number
+    capacity_reserve_pct?: number
   }
   by_vendor: VendorBucket[]
   by_cloud: CloudBucket[]
@@ -318,8 +329,10 @@ export interface CapacityBreakdown {
 export interface GrowthTrendPoint {
   date: string
   usable_tb: number
+  effective_usable_tb?: number
   used_tb: number
   used_pct?: number
+  effective_util_pct?: number | null
 }
 
 export interface ArrayGrowth {
@@ -329,8 +342,11 @@ export interface ArrayGrowth {
     usable_tb?: number
     used_tb?: number
     used_pct?: number
+    effective_usable_tb?: number | null
+    effective_util_pct?: number | null
     collected_at?: string
   }
+  capacity_reserve_pct?: number
   ytd: {
     start_date: string
     start_used_tb: number
@@ -361,6 +377,14 @@ export interface CapacityForecast {
   projected_change_tb: number | null
   caveat: string | null
   error: string | null
+  // the same forecast against effective usable (usable less the reserve)
+  capacity_reserve_pct?: number
+  effective_usable_tb?: number
+  effective_current_pct?: number | null
+  effective_headroom_tb?: number | null
+  effective_days_to_full?: number | null
+  effective_projected_full_date?: string | null
+  effective_projected_pct?: number | null
 }
 
 // ── Fleet capacity daily trend (backed by daily_stats) ────────────────────────
@@ -372,6 +396,8 @@ export interface DailyTrendPoint {
   avg_utilization_pct: number
   avg_data_reduction: number
   total_arrays: number
+  effective_capacity_tb?: number
+  effective_utilization_pct?: number | null
 }
 
 export interface DailyTrendProjection {
@@ -385,6 +411,12 @@ export interface DailyTrendProjection {
   days_to_full: number | null
   projected_full_date: string | null
   trend: 'growing' | 'declining' | 'stable'
+  // headroom / time-to-full against effective usable (usable less the reserve)
+  capacity_reserve_pct?: number
+  effective_usable_tb?: number
+  effective_headroom_tb?: number
+  effective_days_to_full?: number | null
+  effective_projected_full_date?: string | null
 }
 
 export interface DailyTrendResponse {
@@ -406,6 +438,7 @@ export interface TopGrower {
   delta_tb: number
   delta_pct?: number | null
   utilization_pct?: number | null
+  effective_util_pct?: number | null
 }
 
 export interface CapacityHistoryArray {
@@ -425,6 +458,7 @@ export interface CapacityHistoryResponse {
   days: number
   arrays: CapacityHistoryArray[]
   points: CapacityHistoryPoint[]
+  capacity_reserve_pct?: number   // effective usable = total_tb less this %
 }
 
 export interface TopGrowersResponse {
@@ -498,6 +532,8 @@ export interface FleetArray {
   cap_total: number
   cap_used: number
   used_pct: number | null
+  cap_effective?: number             // bytes: usable less the capacity reserve
+  effective_util_pct?: number | null // used / effective usable — may exceed 100
   dr: number | null
   alerts: number
   vols: number
@@ -507,4 +543,11 @@ export interface FleetArray {
 export interface FleetOverviewResponse {
   count: number
   arrays: FleetArray[]
+  capacity_reserve_pct?: number
+}
+
+export interface CapacityPolicy {
+  capacity_reserve_pct: number   // % of vendor usable held back (effective usable = the rest)
+  capacity_warn_pct: number      // amber at >= this % of effective usable
+  capacity_crit_pct: number      // red at >= this %
 }

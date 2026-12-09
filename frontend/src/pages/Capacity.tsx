@@ -20,6 +20,11 @@ import type {
   PaginatedResponse, CapacityForecast,
 } from '@/api/types'
 import { parseUtc } from '@/utils/time'
+import {
+  CAPACITY_CRIT_PCT, CAPACITY_WARN_PCT, capacityBarClass, capacityLevel, capacityTextClass,
+  effectiveUsableLabel, effectiveUtilPct, useCapacityPolicy,
+} from '@/utils/capacity'
+import CapacityReserveInfo from '@/components/common/CapacityReserveInfo'
 
 
 const TREND_RANGES = [
@@ -52,26 +57,37 @@ const tooltipStyle = {
   labelStyle: { color: '#9ca3af' },
 }
 
-function StatCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function StatCard({ label, value, sub, valueClass = 'text-white' }: {
+  label: React.ReactNode; value: string; sub?: string; valueClass?: string
+}) {
   return (
     <div className="card">
       <p className="text-xs text-gray-500">{label}</p>
-      <p className="text-2xl font-semibold text-white mt-1">{value}</p>
+      <p className={`text-2xl font-semibold mt-1 ${valueClass}`}>{value}</p>
       {sub && <p className="text-xs text-gray-500 mt-0.5">{sub}</p>}
     </div>
   )
 }
 
-function UtilBar({ pct }: { pct: number }) {
-  const color = pct >= 90 ? 'bg-red-500' : pct >= 75 ? 'bg-amber-500' : 'bg-brand-500'
+// Utilisation of EFFECTIVE usable (may exceed 100% — the bar caps, the label doesn't).
+function UtilBar({ pct, title }: { pct: number; title?: string }) {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2" title={title}>
       <div className="flex-1 h-1.5 bg-gray-800 rounded-full overflow-hidden min-w-[60px]">
-        <div className={`h-full ${color}`} style={{ width: `${Math.min(pct, 100)}%` }} />
+        <div className={`h-full ${capacityBarClass(pct)}`} style={{ width: `${Math.min(pct, 100)}%` }} />
       </div>
-      <span className="text-xs text-gray-400 w-10 text-right">{pct.toFixed(0)}%</span>
+      <span className={`text-xs w-10 text-right ${pct >= CAPACITY_WARN_PCT ? capacityTextClass(pct) : 'text-gray-400'}`}>{pct.toFixed(0)}%</span>
     </div>
   )
+}
+
+// A bucket's effective utilisation (the API sends it; derived for an older API).
+function bucketEffPct(r: CapacityBucket, reservePct: number): number {
+  return r.effective_utilization_pct ?? effectiveUtilPct(r.used_tb, r.usable_tb, reservePct) ?? 0
+}
+
+function bucketEffUsable(r: CapacityBucket, reservePct: number): number {
+  return r.effective_usable_tb ?? r.usable_tb * (1 - reservePct / 100)
 }
 
 function BreakdownTable<T extends CapacityBucket>({
@@ -82,6 +98,7 @@ function BreakdownTable<T extends CapacityBucket>({
   rows: T[]
   keyField: (r: T) => string
 }) {
+  const { capacity_reserve_pct: reserve } = useCapacityPolicy()
   return (
     <div className="card">
       <h3 className="text-sm font-semibold text-gray-300 mb-3">{title}</h3>
@@ -92,6 +109,7 @@ function BreakdownTable<T extends CapacityBucket>({
               <th className="py-2 pr-4">{label}</th>
               <th className="py-2 pr-4 text-right">Arrays</th>
               <th className="py-2 pr-4 text-right">Usable</th>
+              <th className="py-2 pr-4 text-right">{effectiveUsableLabel(reserve)} <CapacityReserveInfo size={11} /></th>
               <th className="py-2 pr-4 text-right">Used</th>
               <th className="py-2 pr-4 text-right">Free</th>
               <th className="py-2 pr-4 w-40">Utilization</th>
@@ -103,13 +121,14 @@ function BreakdownTable<T extends CapacityBucket>({
                 <td className="py-2 pr-4 text-gray-200 font-medium capitalize">{keyField(r)}</td>
                 <td className="py-2 pr-4 text-right text-gray-400">{r.arrays}</td>
                 <td className="py-2 pr-4 text-right text-gray-300">{tb(r.usable_tb)}</td>
+                <td className="py-2 pr-4 text-right text-gray-300">{tb(bucketEffUsable(r, reserve))}</td>
                 <td className="py-2 pr-4 text-right text-gray-300">{tb(r.used_tb)}</td>
                 <td className="py-2 pr-4 text-right text-gray-300">{tb(r.free_tb)}</td>
-                <td className="py-2 pr-4"><UtilBar pct={r.utilization_pct} /></td>
+                <td className="py-2 pr-4"><UtilBar pct={bucketEffPct(r, reserve)} title={`${r.utilization_pct.toFixed(1)}% of vendor usable`} /></td>
               </tr>
             ))}
             {rows.length === 0 && (
-              <tr><td colSpan={6} className="py-6 text-center text-gray-600">No data</td></tr>
+              <tr><td colSpan={7} className="py-6 text-center text-gray-600">No data</td></tr>
             )}
           </tbody>
         </table>
@@ -188,10 +207,19 @@ function FleetGrowthSummary() {
   const trend = proj ? proj.trend : deltaTb > 0.01 ? 'growing' : deltaTb < -0.01 ? 'declining' : 'stable'
   const projWindow = proj?.window_days ?? 0
 
-  const lastUsable = proj ? proj.usable_tb : points.length ? points[points.length - 1].total_capacity_tb : 0
-  const headroomTb = proj ? proj.headroom_tb : Math.max(lastUsable - last, 0)
-  const daysToFull = proj ? proj.days_to_full : perDay > 0.0001 ? Math.round(headroomTb / perDay) : null
-  const projectedFullDate = proj ? proj.projected_full_date : null
+  // Headroom and "projected full" are measured against EFFECTIVE usable (usable
+  // less the capacity reserve); the server sends both, the vendor-usable figures
+  // are the fallback for an older API.
+  const lastUsable = proj?.effective_usable_tb ?? proj?.usable_tb
+    ?? (points.length ? points[points.length - 1].total_capacity_tb : 0)
+  const headroomTb = proj?.effective_headroom_tb ?? proj?.headroom_tb ?? Math.max(lastUsable - last, 0)
+  const daysToFull = proj
+    ? (proj.effective_usable_tb != null ? proj.effective_days_to_full ?? null : proj.days_to_full)
+    : perDay > 0.0001 ? Math.round(headroomTb / perDay) : null
+  const projectedFullDate = proj
+    ? (proj.effective_usable_tb != null ? proj.effective_projected_full_date ?? null : proj.projected_full_date)
+    : null
+  const usableLabel = proj?.effective_usable_tb != null ? 'effective usable' : 'usable'
   const lastCollected = data?.last_collected ?? null
 
   // Per-step day-over-day change, for the colored gain/loss bar chart.
@@ -254,18 +282,22 @@ function FleetGrowthSummary() {
               sub={projWindow > 0 ? `${projWindow}d trend · ${perDay >= 0 ? 'consuming' : 'reclaiming'}` : (perDay >= 0 ? 'consuming' : 'reclaiming')}
               tone={perDay >= 0 ? 'up' : 'down'}
             />
-            <GrowthStat label="Free Headroom" value={tb(headroomTb)} sub={`of ${tb(lastUsable)} usable`} />
+            <GrowthStat label="Free Headroom" value={tb(headroomTb)} sub={`of ${tb(lastUsable)} ${usableLabel}`} />
             <GrowthStat
-              label="Projected Full"
+              label={proj?.effective_usable_tb != null ? 'Projected Full (effective)' : 'Projected Full'}
               value={
-                daysToFull != null
+                daysToFull === 0
+                  ? 'Now'
+                  : daysToFull != null
                   ? `~${daysToFull}d`
                   : trend === 'declining' || trend === 'stable'
                   ? 'N/A'
                   : '—'
               }
               sub={
-                daysToFull != null
+                daysToFull === 0
+                  ? `past ${usableLabel}`
+                  : daysToFull != null
                   ? projectedFullDate
                     ? `by ${trendDate(projectedFullDate)} · ${projWindow}d basis`
                     : `at current rate · ${projWindow}d basis`
@@ -360,7 +392,7 @@ function FleetTrendChart() {
             <YAxis
               yAxisId="pct"
               orientation="right"
-              domain={[0, 100]}
+              domain={[0, (max: number) => Math.max(100, Math.ceil(max / 10) * 10)]}
               tick={{ fill: '#6b7280', fontSize: 10 }}
               tickFormatter={(v: number) => `${v}%`}
               width={44}
@@ -381,6 +413,16 @@ function FleetTrendChart() {
             <Line
               yAxisId="tb"
               type="monotone"
+              dataKey="effective_capacity_tb"
+              name="Effective usable"
+              stroke="#9ca3af"
+              strokeDasharray="1 3"
+              dot={false}
+              strokeWidth={1.5}
+            />
+            <Line
+              yAxisId="tb"
+              type="monotone"
               dataKey="total_used_tb"
               name="Used"
               stroke="#3b82f6"
@@ -390,12 +432,14 @@ function FleetTrendChart() {
             <Line
               yAxisId="pct"
               type="monotone"
-              dataKey="avg_utilization_pct"
-              name="Util % (used / usable)"
+              dataKey="effective_utilization_pct"
+              name="Util % (used / effective usable)"
               stroke="#f59e0b"
               dot={false}
               strokeWidth={1.5}
             />
+            <ReferenceLine yAxisId="pct" y={CAPACITY_WARN_PCT} stroke="#f59e0b" strokeOpacity={0.4} strokeDasharray="2 4" />
+            <ReferenceLine yAxisId="pct" y={CAPACITY_CRIT_PCT} stroke="#ef4444" strokeOpacity={0.4} strokeDasharray="2 4" />
           </LineChart>
         </ResponsiveContainer>
       )}
@@ -476,6 +520,7 @@ function ArrayGrowthDetail({ arrays }: { arrays: ArraySummary[] }) {
                   formatter={(v: number, name: string) => [tb(v), name]} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
                 <Line type="monotone" dataKey="usable_tb" name="Usable" stroke="#6b7280" strokeDasharray="4 3" dot={false} strokeWidth={1.5} />
+                <Line type="monotone" dataKey="effective_usable_tb" name="Effective usable" stroke="#9ca3af" strokeDasharray="1 3" dot={false} strokeWidth={1.5} />
                 <Line type="monotone" dataKey="used_tb" name="Used" stroke="#3b82f6" dot={false} strokeWidth={2} />
               </LineChart>
             </ResponsiveContainer>
@@ -557,7 +602,9 @@ function TopMoversTable() {
                       {r.delta_pct != null ? `${r.delta_pct > 0 ? '+' : ''}${r.delta_pct}%` : '—'}
                     </td>
                     <td className="py-2 pr-4">
-                      {r.utilization_pct != null ? <UtilBar pct={r.utilization_pct} /> : '—'}
+                      {r.effective_util_pct != null
+                        ? <UtilBar pct={r.effective_util_pct} title={r.utilization_pct != null ? `${r.utilization_pct.toFixed(1)}% of vendor usable` : undefined} />
+                        : '—'}
                     </td>
                   </tr>
                 )
@@ -797,8 +844,14 @@ function ForecastPanel({ arrays }: { arrays: ArraySummary[] }) {
     refetchInterval: 300_000,
   })
 
-  const projPct = fc?.projected_pct ?? null
-  const curPct = fc?.current_pct ?? null
+  // Percentages, headroom and "projected full" against EFFECTIVE usable (usable
+  // less the capacity reserve); vendor-usable figures are the older-API fallback.
+  const eff = fc?.effective_usable_tb != null
+  const projPct = eff ? fc?.effective_projected_pct ?? null : fc?.projected_pct ?? null
+  const curPct = eff ? fc?.effective_current_pct ?? null : fc?.current_pct ?? null
+  const fcUsable = eff ? fc!.effective_usable_tb! : fc?.usable_tb ?? 0
+  const daysToFull = eff ? fc?.effective_days_to_full ?? null : fc?.days_to_full ?? null
+  const fullDate = eff ? fc?.effective_projected_full_date ?? null : fc?.projected_full_date ?? null
   const overfull = projPct != null && projPct >= 100
   const growing = fc?.trend === 'growing'
   const changePos = (fc?.projected_change_tb ?? 0) >= 0
@@ -842,7 +895,10 @@ function ForecastPanel({ arrays }: { arrays: ArraySummary[] }) {
               <div className="card">
                 <p className="text-xs text-gray-500">Current Used</p>
                 <p className="text-2xl font-semibold text-white mt-1">{tb(fc.current_used_tb)}</p>
-                <p className="text-xs text-gray-500 mt-0.5">{curPct != null ? `${curPct}% of ${tb(fc.usable_tb)}` : '—'}</p>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  {curPct != null ? `${curPct}% of ${tb(fcUsable)}${eff ? ' effective' : ''}` : '—'}
+                  {eff && <> <CapacityReserveInfo size={11} /></>}
+                </p>
               </div>
               <div className="card">
                 <p className="text-xs text-gray-500">Projected by {trendDate(target)}</p>
@@ -850,7 +906,7 @@ function ForecastPanel({ arrays }: { arrays: ArraySummary[] }) {
                   {fc.projected_used_tb != null ? tb(fc.projected_used_tb) : '—'}
                 </p>
                 <p className={`text-xs mt-0.5 ${overfull ? 'text-red-400' : 'text-gray-500'}`}>
-                  {projPct != null ? (overfull ? `≥100% — full before then` : `${projPct}% projected`) : '—'}
+                  {projPct != null ? (overfull ? `≥100%${eff ? ' of effective' : ''} — full before then` : `${projPct}% projected`) : '—'}
                 </p>
               </div>
               <div className="card">
@@ -862,12 +918,13 @@ function ForecastPanel({ arrays }: { arrays: ArraySummary[] }) {
                 <p className="text-xs text-gray-500 mt-0.5">{tbSigned(fc.rate_tb_per_day)}/day</p>
               </div>
               <div className="card">
-                <p className="text-xs text-gray-500">Projected Full</p>
-                <p className={`text-2xl font-semibold mt-1 ${fc.days_to_full != null && fc.days_to_full < 90 ? 'text-red-400' : 'text-white'}`}>
-                  {fc.days_to_full != null ? `~${fc.days_to_full}d` : 'N/A'}
+                <p className="text-xs text-gray-500">{eff ? 'Projected Full (effective)' : 'Projected Full'}</p>
+                <p className={`text-2xl font-semibold mt-1 ${daysToFull != null && daysToFull < 90 ? 'text-red-400' : 'text-white'}`}>
+                  {daysToFull === 0 ? 'Now' : daysToFull != null ? `~${daysToFull}d` : 'N/A'}
                 </p>
                 <p className="text-xs text-gray-500 mt-0.5">
-                  {fc.projected_full_date ? `by ${trendDate(fc.projected_full_date)}` : growing ? 'at current rate' : 'not filling'}
+                  {daysToFull === 0 ? 'past effective usable'
+                    : fullDate ? `by ${trendDate(fullDate)}` : growing ? 'at current rate' : 'not filling'}
                 </p>
               </div>
             </div>
@@ -883,7 +940,7 @@ function ForecastPanel({ arrays }: { arrays: ArraySummary[] }) {
                     />
                   )}
                   <div
-                    className={`absolute inset-y-0 left-0 ${curPct >= 90 ? 'bg-red-500' : curPct >= 75 ? 'bg-amber-500' : 'bg-brand-500'}`}
+                    className={`absolute inset-y-0 left-0 ${capacityBarClass(curPct)}`}
                     style={{ width: `${Math.min(curPct, 100)}%` }}
                   />
                 </div>
@@ -908,6 +965,7 @@ function ForecastPanel({ arrays }: { arrays: ArraySummary[] }) {
 export default function Capacity() {
 
   const [view, setView] = useState<'vendor' | 'cloud'>('vendor')
+  const { capacity_reserve_pct: reserve } = useCapacityPolicy()
   const [exporting, setExporting] = useState(false)
 
   const { data: arrayList = [] } = useQuery<ArraySummary[]>({
@@ -935,6 +993,8 @@ export default function Capacity() {
   })
 
   const fleet = data?.fleet
+  const fleetEffPct = fleet ? bucketEffPct(fleet, reserve) : 0
+  const fleetLevel = capacityLevel(fleetEffPct)
   const chartRows = (view === 'vendor' ? data?.by_vendor : data?.by_cloud) ?? []
   const chartData = chartRows.map((r) => ({
     name: view === 'vendor' ? (r as VendorBucket).vendor : (r as CloudBucket).cloud,
@@ -949,7 +1009,7 @@ export default function Capacity() {
         <div className="flex items-center gap-3">
           {fleet && (
             <span className="text-xs text-gray-500">
-              {fleet.arrays} reporting arrays · {tb(fleet.usable_tb)} usable
+              {fleet.arrays} reporting arrays · {tb(fleet.usable_tb)} usable · {tb(bucketEffUsable(fleet, reserve))} effective
             </span>
           )}
           <button
@@ -975,13 +1035,21 @@ export default function Capacity() {
       {fleet && (
         <>
           {/* Fleet summary */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <StatCard label="Usable (Allocated)" value={tb(fleet.usable_tb)}
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+            <StatCard label="Usable (vendor)" value={tb(fleet.usable_tb)}
               sub={`${fleet.arrays} reporting arrays${fleet.stale_arrays ? ` · ${fleet.stale_arrays} stale not counted` : ''}`} />
+            <StatCard label={<>{effectiveUsableLabel(reserve)} <CapacityReserveInfo size={11} /></>}
+              value={tb(bucketEffUsable(fleet, reserve))}
+              sub={`${reserve}% of usable reserved as overhead`} />
             <StatCard label="Used" value={tb(fleet.used_tb)} />
-            <StatCard label="Free" value={tb(fleet.free_tb)} />
-            <StatCard label="Utilization (used / usable)" value={`${fleet.utilization_pct.toFixed(1)}%`}
-              sub={fleet.utilization_pct >= 85 ? 'running high' : undefined} />
+            <StatCard label="Free (effective)"
+              value={tb(fleet.effective_free_tb ?? Math.max(bucketEffUsable(fleet, reserve) - fleet.used_tb, 0))}
+              sub={`${tb(fleet.free_tb)} of vendor usable`} />
+            <StatCard label="Utilization (used / effective usable)" value={`${fleetEffPct.toFixed(1)}%`}
+              valueClass={fleetLevel === 'critical' ? 'text-red-400' : fleetLevel === 'warning' ? 'text-amber-400' : 'text-white'}
+              sub={fleetLevel === 'critical' ? `at or above ${CAPACITY_CRIT_PCT}% — running high`
+                : fleetLevel === 'warning' ? `at or above ${CAPACITY_WARN_PCT}%`
+                : `${fleet.utilization_pct.toFixed(1)}% of vendor usable`} />
           </div>
 
           {/* ── Capacity Trends ─────────────────────────────────────────── */}
@@ -1060,6 +1128,7 @@ export default function Capacity() {
                     <th className="py-2 pr-4">Cloud</th>
                     <th className="py-2 pr-4 text-right">Arrays</th>
                     <th className="py-2 pr-4 text-right">Usable</th>
+                    <th className="py-2 pr-4 text-right">{effectiveUsableLabel(reserve)} <CapacityReserveInfo size={11} /></th>
                     <th className="py-2 pr-4 text-right">Used</th>
                     <th className="py-2 pr-4 text-right">Free</th>
                     <th className="py-2 pr-4 w-40">Utilization</th>
@@ -1072,9 +1141,10 @@ export default function Capacity() {
                       <td className="py-2 pr-4 text-gray-400">{r.cloud}</td>
                       <td className="py-2 pr-4 text-right text-gray-400">{r.arrays}</td>
                       <td className="py-2 pr-4 text-right text-gray-300">{tb(r.usable_tb)}</td>
+                      <td className="py-2 pr-4 text-right text-gray-300">{tb(bucketEffUsable(r, reserve))}</td>
                       <td className="py-2 pr-4 text-right text-gray-300">{tb(r.used_tb)}</td>
                       <td className="py-2 pr-4 text-right text-gray-300">{tb(r.free_tb)}</td>
-                      <td className="py-2 pr-4"><UtilBar pct={r.utilization_pct} /></td>
+                      <td className="py-2 pr-4"><UtilBar pct={bucketEffPct(r, reserve)} title={`${r.utilization_pct.toFixed(1)}% of vendor usable`} /></td>
                     </tr>
                   ))}
                 </tbody>

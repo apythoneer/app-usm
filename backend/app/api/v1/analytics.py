@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from app.db.session import get_db_cursor, is_postgres, pg_online_index_ready, rows_to_dicts, savepoint
 from app.core.config import get_settings
 from app.services.capacity_projection import compute_daily_trend, forecast_capacity
-from app.services import fleet_scope
+from app.services import capacity_policy, fleet_scope
 from app.core.timefmt import iso_utc
 
 
@@ -70,6 +70,14 @@ async def get_daily_stats(days: int = Query(default=30, ge=1, le=365)):
     """Daily aggregated stats across all arrays."""
     rows = await run_in_threadpool(_fetch_daily_stats, days)
     return {"days": days, "data": rows}
+
+
+@router.get("/capacity-policy")
+async def get_capacity_policy():
+    """The capacity policy the UI labels and colours with: the operating reserve
+    (CAPACITY_RESERVE_PCT — effective usable = usable less it) and the
+    utilisation thresholds (% of effective usable) for amber / red."""
+    return capacity_policy.policy()
 
 
 @router.get("/daily-trend")
@@ -355,7 +363,9 @@ def _fetch_capacity_history(days: int) -> dict:
             "total_tb": round((total or 0) / _TIB, 2),
             "used_pct": round(float(pct or 0), 2),
         })
-    return {"days": days, "bucket_days": bucket_days, "arrays": arrays, "points": points}
+    # Points stay compact (vendor usable); effective usable = total_tb less this %.
+    return {"days": days, "bucket_days": bucket_days, "arrays": arrays, "points": points,
+            "capacity_reserve_pct": capacity_policy.reserve_pct()}
 
 
 def _capacity_bucket_days(days: int) -> int:
@@ -461,6 +471,8 @@ def _fetch_capacity_breakdown() -> dict:
         usable = b["usable_bytes"]
         used = b["used_bytes"]
         free = max(usable - used, 0.0)
+        eff = capacity_policy.effective_usable(usable)
+        eff_pct = capacity_policy.effective_util_pct(used, usable)
         return {
             "arrays": b["arrays"],
             "usable_tb": round(usable / _TIB, 2),
@@ -468,6 +480,10 @@ def _fetch_capacity_breakdown() -> dict:
             "free_tb": round(free / _TIB, 2),
             "allocated_tb": round(usable / _TIB, 2),
             "utilization_pct": round((used / usable * 100), 1) if usable > 0 else 0.0,
+            # capacity policy: usable less the reserve, free and used against it
+            "effective_usable_tb": round(eff / _TIB, 2),
+            "effective_free_tb": round(max(eff - used, 0.0) / _TIB, 2),
+            "effective_utilization_pct": round(eff_pct, 1) if eff_pct is not None else 0.0,
         }
 
     counts = scope.counts()
@@ -478,6 +494,7 @@ def _fetch_capacity_breakdown() -> dict:
             "stale_arrays": counts[fleet_scope.STALE],
             "never_collected_arrays": counts[fleet_scope.NEVER],
             "freshness_hours": settings.fleet_freshness_hours,
+            "capacity_reserve_pct": capacity_policy.reserve_pct(),
         },
         "by_vendor": [
             {"vendor": k, **_finalize(v)}
@@ -571,6 +588,16 @@ def _fetch_array_growth(array_name: str, months: int) -> dict:
     def _to_tb(v) -> float:
         return round(float(v or 0) / _TIB, 2)
 
+    def _eff_tb(v) -> float:
+        return round(capacity_policy.effective_usable(float(v or 0)) / _TIB, 2)
+
+    def _eff_pct(row: Optional[dict]) -> Optional[float]:
+        if not row:
+            return None
+        pct = capacity_policy.array_effective_util_pct(
+            row.get("capacity_used"), row.get("capacity_total"), row.get("capacity_used_pct"))
+        return round(pct, 1) if pct is not None else None
+
     ytd = None
     if ytd_start and current:
         start_used = float(ytd_start.get("capacity_used") or 0)
@@ -591,15 +618,20 @@ def _fetch_array_growth(array_name: str, months: int) -> dict:
             "usable_tb": _to_tb(current.get("capacity_total")) if current else None,
             "used_tb": _to_tb(current.get("capacity_used")) if current else None,
             "used_pct": current.get("capacity_used_pct") if current else None,
+            "effective_usable_tb": _eff_tb(current.get("capacity_total")) if current else None,
+            "effective_util_pct": _eff_pct(current),
             "collected_at": iso_utc(current.get("collected_at")) if current else None,
         },
+        "capacity_reserve_pct": capacity_policy.reserve_pct(),
         "ytd": ytd,
         "trend": [
             {
                 "date": iso_utc(t.get("collected_at")),
                 "usable_tb": _to_tb(t.get("capacity_total")),
+                "effective_usable_tb": _eff_tb(t.get("capacity_total")),
                 "used_tb": _to_tb(t.get("capacity_used")),
                 "used_pct": t.get("capacity_used_pct"),
+                "effective_util_pct": _eff_pct(t),
             }
             for t in trend
         ],
@@ -628,6 +660,10 @@ async def get_forecast(
     optional target date, using its historical trend. Deterministic; the chat
     narrates this result rather than inventing numbers."""
     return await run_in_threadpool(forecast_capacity, array, target_date, window)
+
+
+def _round1(v: Optional[float]) -> Optional[float]:
+    return round(v, 1) if v is not None else None
 
 
 def _fetch_top_growers(days: int, limit: int) -> List[dict]:
@@ -676,6 +712,8 @@ def _fetch_top_growers(days: int, limit: int) -> List[dict]:
             "delta_tb": round(delta / _TIB, 2),
             "delta_pct": round((delta / start_used * 100), 1) if start_used > 0 else None,
             "utilization_pct": cur.get("capacity_used_pct"),
+            "effective_util_pct": _round1(capacity_policy.array_effective_util_pct(
+                cur.get("capacity_used"), total, cur.get("capacity_used_pct"))),
         })
 
     # Sort by absolute change so both biggest growers and biggest decliners
@@ -1059,11 +1097,20 @@ def _fetch_array_capacity_rows() -> List[dict]:
             "used_tb": round(used / _TIB, 2),
             "free_tb": round(free / _TIB, 2),
             "utilization_pct": round((used / total * 100), 1) if total > 0 else 0.0,
+            "effective_usable_tb": round(capacity_policy.effective_usable(total) / _TIB, 2),
+            "effective_utilization_pct": _round1(capacity_policy.effective_util_pct(used, total)) if total > 0 else 0.0,
             "data_reduction": round(float(r["data_reduction"]), 2) if r.get("data_reduction") is not None else None,
             "data_status": scope.row_status(r.get("array_name"), r.get("collected_at")),
             "collected_at": iso_utc(r.get("collected_at")) or "",
         })
     return out
+
+
+def _add_effective(a: dict) -> None:
+    """Capacity-policy columns for an export summary row (TiB in, TiB out)."""
+    a["effective_usable_tb"] = round(capacity_policy.effective_usable(a["usable_tb"]), 2)
+    pct = capacity_policy.effective_util_pct(a["used_tb"], a["usable_tb"])
+    a["effective_utilization_pct"] = round(pct, 1) if pct is not None else 0.0
 
 
 def _summarize(rows: List[dict], key: str) -> List[dict]:
@@ -1084,6 +1131,7 @@ def _summarize(rows: List[dict], key: str) -> List[dict]:
         a["used_tb"] = round(a["used_tb"], 2)
         a["free_tb"] = round(a["free_tb"], 2)
         a["utilization_pct"] = round((a["used_tb"] / a["usable_tb"] * 100), 1) if a["usable_tb"] > 0 else 0.0
+        _add_effective(a)
     return sorted(agg.values(), key=lambda x: -x["usable_tb"])
 
 
@@ -1094,6 +1142,7 @@ def _build_capacity_workbook() -> bytes:
     from openpyxl.utils import get_column_letter
 
     rows = _fetch_array_capacity_rows()
+    _EFF_LABEL = f"Effective usable (TiB, -{capacity_policy.reserve_pct():g}%)"
 
     header_fill = PatternFill("solid", fgColor="1F2937")
     header_font = Font(color="FFFFFF", bold=True)
@@ -1133,7 +1182,9 @@ def _build_capacity_workbook() -> bytes:
         ("usable_tb", "Usable (TiB)", 13),
         ("used_tb", "Used (TiB)", 12),
         ("free_tb", "Free (TiB)", 12),
-        ("utilization_pct", "Util %", 9),
+        ("utilization_pct", "Util % (vendor)", 14),
+        ("effective_usable_tb", _EFF_LABEL, 20),
+        ("effective_utilization_pct", "Util % (effective)", 16),
         ("data_reduction", "Data Reduction", 14),
         ("data_status", "Data", 11),
         ("collected_at", "Collected At (UTC)", 24),
@@ -1145,7 +1196,9 @@ def _build_capacity_workbook() -> bytes:
         ("usable_tb", "Usable (TiB)", 13),
         ("used_tb", "Used (TiB)", 12),
         ("free_tb", "Free (TiB)", 12),
-        ("utilization_pct", "Util %", 9),
+        ("utilization_pct", "Util % (vendor)", 14),
+        ("effective_usable_tb", _EFF_LABEL, 20),
+        ("effective_utilization_pct", "Util % (effective)", 16),
     ]
 
     # Sheet 2: by cloud type (On-Prem vs Cloud)
@@ -1199,6 +1252,7 @@ def _build_capacity_workbook() -> bytes:
         a["used_tb"] = round(a["used_tb"], 2)
         a["free_tb"] = round(a["free_tb"], 2)
         a["utilization_pct"] = round((a["used_tb"] / a["usable_tb"] * 100), 1) if a["usable_tb"] > 0 else 0.0
+        _add_effective(a)
     _write_sheet(
         wb.create_sheet("Vendor x CSP"),
         [("vendor", "Vendor", 16), ("csp", "CSP", 14)] + summary_cols_base,
@@ -1273,7 +1327,8 @@ async def get_fleet_overview():
     if hit and (_time.time() - hit[0]) < _FLEET_OVERVIEW_TTL:
         return hit[1]
     rows = await run_in_threadpool(_fetch_fleet_overview)
-    payload = {"count": len(rows), "arrays": rows}
+    payload = {"count": len(rows), "arrays": rows,
+               "capacity_reserve_pct": capacity_policy.reserve_pct()}
     _fleet_overview_cache["data"] = (_time.time(), payload)
     return payload
 
@@ -1320,6 +1375,11 @@ def _fetch_fleet_overview() -> List[dict]:
                 "cap_total": int(r["capacity_total"]) if r.get("capacity_total") is not None else 0,
                 "cap_used": int(r["capacity_used"]) if r.get("capacity_used") is not None else 0,
                 "used_pct": round(float(r["capacity_used_pct"]), 1) if r.get("capacity_used_pct") is not None else None,
+                # capacity policy: usable less the reserve (bytes) and used / that
+                "cap_effective": int(capacity_policy.effective_usable(r["capacity_total"]))
+                if r.get("capacity_total") is not None else 0,
+                "effective_util_pct": _round1(capacity_policy.array_effective_util_pct(
+                    r.get("capacity_used"), r.get("capacity_total"), r.get("capacity_used_pct"))),
                 "dr": round(float(r["data_reduction"]), 2) if r.get("data_reduction") is not None else None,
                 "alerts": int(r.get("alerts") or 0),
                 "vols": int(r.get("vols") or 0),
