@@ -30,6 +30,14 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
+- **Analytics: metrics a selection can't show say so** (stakeholder review). SAN Latency
+  and Queue Latency are written only by the Pure collector, so with the vendor filter on
+  NetApp the chart was empty under a bare "Reported by: Pure" footer. The page now works
+  out from the trend data which vendors report each metric: a metric with no data for the
+  current vendor / group / array selection is greyed out in the picker (e.g. "Pure only"),
+  and an empty chart explains why ("SAN Latency is reported by Pure arrays only — none in
+  this selection"). Total IOPS and Bandwidth no longer draw capacity-only arrays (Dell,
+  Hitachi, Oracle, StorageGRID) as a flat 0 line.
 - **Datadog recoveries match the alert they clear** (#137). The `ok` event now carries
   the same tags as the open event (plus the same aggregation key and host, as
   before), as Datadog requires to close the work item. Events gain a
@@ -125,6 +133,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Changed
+- **Analytics: Capacity Used removed, Dell hidden** (stakeholder review). Capacity lives
+  on the Capacity page. Dell arrays (capacity-only) are left out of the Analytics page's
+  vendor dropdown, array list, Top-N ranking and charts (`ANALYTICS_EXCLUDED_VENDORS`);
+  they stay on every other page.
+- **Capacity: Total Usable up front** (stakeholder review). The slicer view at the top of
+  `/capacity` gets a **Total Usable** tile (with free TiB) for the current selection, and
+  its By Array table a sticky **Total** row (used, usable, capacity-weighted used %).
 - **Dashboard drops the performance columns and tiles** (#138; stakeholder feedback). The array
   table no longer shows IOPS or Latency R/W, and the stat row no longer shows Total IOPS or
   Avg Latency (R); the remaining six tiles re-flow as 2 / 3 / 6 per row (mobile / md / xl).

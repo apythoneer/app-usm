@@ -36,10 +36,34 @@ const TOP_N_OPTIONS = [
 
 const bwPerSec = (v: number) => `${formatBytes(v)}/s`
 
+// Read + write pair → total. null when NEITHER side is reported: capacity-only
+// collectors (Dell, Hitachi, Oracle, StorageGRID) write no performance columns,
+// and `?? 0` used to draw them as a flat 0 line instead of "no data".
+const sumPair = (a?: number | null, b?: number | null) =>
+  a == null && b == null ? null : (a ?? 0) + (b ?? 0)
+
+// Vendors left out of this page only (decision from the prod review): Dell
+// arrays report capacity only, so they add nothing to the performance trends.
+// They stay on every other page.
+const ANALYTICS_EXCLUDED_VENDORS = ['dell']
+const isExcludedVendor = (v?: string | null) =>
+  !!v && ANALYTICS_EXCLUDED_VENDORS.includes(v.toLowerCase())
+
+const VENDOR_NAMES: Record<string, string> = {
+  pure: 'Pure', netapp: 'NetApp', hpe: 'HPE', dell: 'Dell', hitachi: 'Hitachi',
+  oracle: 'Oracle', nimble: 'Nimble', commvault: 'Commvault', veeam: 'Veeam',
+}
+const vendorName = (v: string) => VENDOR_NAMES[v.toLowerCase()] ?? v
+
 // A metric = how to pull a single number out of a bucketed TrendPoint + how to
 // render it. `accessor` returns null when the array/vendor doesn't report it,
 // so sparse metrics (e.g. controller_load is NetApp-only) simply leave gaps that
-// `connectNulls` bridges.
+// `connectNulls` bridges. Which vendors report a metric is derived from the trend
+// data itself; `hint` (what the collectors write today) is only the fallback when
+// the window has no data at all:
+//   controller_load  — collectors/netapp (node processor_utilization)
+//   nic_util_pct     — collectors/pure + collectors/netapp
+//   san/queue_latency_us — collectors/pure only (v2 arrays/performance)
 type Metric = {
   key: string
   label: string
@@ -51,13 +75,13 @@ type Metric = {
 
 const METRICS: Metric[] = [
   { key: 'iops', label: 'Total IOPS', group: 'Performance',
-    accessor: (p) => (p.read_iops ?? 0) + (p.write_iops ?? 0), format: formatIOPS },
+    accessor: (p) => sumPair(p.read_iops, p.write_iops), format: formatIOPS },
   { key: 'read_lat', label: 'Read Latency', group: 'Performance',
     accessor: (p) => p.read_latency_us ?? null, format: formatLatency },
   { key: 'write_lat', label: 'Write Latency', group: 'Performance',
     accessor: (p) => p.write_latency_us ?? null, format: formatLatency },
   { key: 'bandwidth', label: 'Bandwidth', group: 'Performance',
-    accessor: (p) => (p.read_bandwidth ?? 0) + (p.write_bandwidth ?? 0), format: bwPerSec },
+    accessor: (p) => sumPair(p.read_bandwidth, p.write_bandwidth), format: bwPerSec },
   { key: 'controller_load', label: 'Controller Load', group: 'Controller',
     accessor: (p) => p.controller_load ?? null, format: formatPct, hint: 'NetApp CPU %' },
   { key: 'nic_util', label: 'NIC Utilization', group: 'Controller',
@@ -66,8 +90,6 @@ const METRICS: Metric[] = [
     accessor: (p) => p.san_latency_us ?? null, format: formatLatency, hint: 'Pure' },
   { key: 'queue_lat', label: 'Queue Latency', group: 'Latency breakdown',
     accessor: (p) => p.queue_latency_us ?? null, format: formatLatency, hint: 'Pure' },
-  { key: 'capacity_pct', label: 'Capacity Used', group: 'Capacity',
-    accessor: (p) => p.capacity_used_pct ?? null, format: formatPct },
 ]
 
 const METRIC_GROUPS = [...new Set(METRICS.map((m) => m.group))]
@@ -89,11 +111,16 @@ export default function Analytics() {
 
   const metric = METRICS.find((m) => m.key === metricKey) ?? METRICS[0]
 
-  // Array list for filters
-  const { data: arrays = [] } = useQuery<ArraySummary[]>({
+  // Array list for filters — minus ANALYTICS_EXCLUDED_VENDORS, which drops them
+  // from the vendor/group dropdowns, the array list, Top-N and the charts below.
+  const { data: arrayList } = useQuery<ArraySummary[]>({
     queryKey: ['arrays'],
     queryFn: () => arraysApi.list(),
   })
+  const arrays = useMemo(
+    () => (arrayList ?? []).filter((a) => !isExcludedVendor(a.vendor)),
+    [arrayList],
+  )
 
   // Fleet-wide TREND — server-bucketed, all arrays in one query
   const { data: trend, isLoading } = useQuery({
@@ -112,7 +139,14 @@ export default function Analytics() {
     const members = new Set(arrays.map((a) => a.array_name))
     return names.filter((n) => members.has(n))
   }, [trend, arrays])
-  const rawData: TrendPoint[] = trend?.data ?? []
+  // Trend rows for the arrays shown on this page only (excluded vendors and
+  // non-members out), so ranking and "reported by" never count them.
+  const rawData: TrendPoint[] = useMemo(() => {
+    const data = trend?.data ?? []
+    if (arrays.length === 0) return data
+    const shown = new Set(allArrayNames)
+    return data.filter((p) => shown.has(p.array_name))
+  }, [trend, arrays, allArrayNames])
   const bucketMin = trend?.bucket_min ?? 0
 
   const vendors = [...new Set(arrays.map((a) => a.vendor))].sort()
@@ -165,6 +199,69 @@ export default function Analytics() {
     }
     return visible
   }, [filteredArrays, arrayFilter, topRanked])
+
+  // Which arrays carry ANY data for each metric in this window (derived from the
+  // trend itself, so it stays right as collectors change).
+  const arraysWithData = useMemo(() => {
+    const out: Record<string, Set<string>> = {}
+    for (const m of METRICS) out[m.key] = new Set()
+    for (const pt of rawData) {
+      for (const m of METRICS) if (m.accessor(pt) != null) out[m.key].add(pt.array_name)
+    }
+    return out
+  }, [rawData])
+
+  const vendorOf = useMemo(
+    () => new Map(arrays.map((a) => [a.array_name, a.vendor as string])),
+    [arrays],
+  )
+
+  // Vendors (display names) whose fleet arrays report each metric, e.g. "Pure".
+  const reportedBy = useMemo(() => {
+    const out: Record<string, string[]> = {}
+    for (const m of METRICS) {
+      const vs = new Set<string>()
+      for (const n of allArrayNames) {
+        const v = vendorOf.get(n)
+        if (v && arraysWithData[m.key].has(n)) vs.add(vendorName(v))
+      }
+      out[m.key] = [...vs].sort()
+    }
+    return out
+  }, [arraysWithData, allArrayNames, vendorOf])
+
+  // The current selection BEFORE Top-N (Top-N ranks by the metric, so it can't
+  // make a metric unavailable on its own).
+  const selectionPool = useMemo(() => {
+    if (arrayFilter.length === 0) return filteredArrays
+    const sel = new Set(arrayFilter)
+    return filteredArrays.filter((n) => sel.has(n))
+  }, [filteredArrays, arrayFilter])
+
+  const availableInSelection = useMemo(() => {
+    const out: Record<string, boolean> = {}
+    for (const m of METRICS) out[m.key] = selectionPool.some((n) => arraysWithData[m.key].has(n))
+    return out
+  }, [selectionPool, arraysWithData])
+
+  // Only grey metrics out once the trend has loaded (not while it's in flight).
+  const dataReady = !isLoading && rawData.length > 0
+  const sourceLabel = (m: Metric) =>
+    reportedBy[m.key]?.length ? reportedBy[m.key].join(' + ') : m.hint
+
+  // Why the chart is empty, in words the user can act on.
+  const emptyReason = useMemo(() => {
+    const vendorsWith = reportedBy[metric.key] ?? []
+    if (!dataReady || vendorsWith.length === 0) return null
+    if (availableInSelection[metric.key]) return null
+    const selVendors = new Set(
+      selectionPool.map((n) => vendorOf.get(n)).filter(Boolean).map((v) => vendorName(v!)),
+    )
+    if (vendorsWith.some((v) => selVendors.has(v))) {
+      return `None of the arrays in this selection reported ${metric.label} in this range (reported by ${vendorsWith.join(' + ')} arrays).`
+    }
+    return `${metric.label} is reported by ${vendorsWith.join(' + ')} arrays only — none in this selection.`
+  }, [metric, reportedBy, availableInSelection, selectionPool, vendorOf, dataReady])
 
   // Pivot: shared bucket grid → { t: ms, [array]: value }. The server already
   // aggregated one row per (array, bucket), so this is a straight assignment —
@@ -250,20 +347,34 @@ export default function Analytics() {
             <div key={g} className="flex flex-col gap-1">
               <span className="text-[10px] uppercase tracking-wide text-gray-600">{g}</span>
               <div className="flex flex-wrap gap-1">
-                {METRICS.filter((m) => m.group === g).map((m) => (
-                  <button
-                    key={m.key}
-                    onClick={() => setMetricKey(m.key)}
-                    title={m.hint}
-                    className={`text-xs px-3 py-1.5 rounded border transition-colors ${
-                      metricKey === m.key
-                        ? 'bg-brand-600/20 text-brand-400 border-brand-500/40'
-                        : 'text-gray-400 border-gray-700 hover:border-gray-500'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
+                {METRICS.filter((m) => m.group === g).map((m) => {
+                  const src = sourceLabel(m)
+                  const unavailable = dataReady && !availableInSelection[m.key]
+                  return (
+                    <button
+                      key={m.key}
+                      onClick={() => setMetricKey(m.key)}
+                      disabled={unavailable && metricKey !== m.key}
+                      title={unavailable
+                        ? `No ${m.label} data for the current selection${src ? ` — reported by ${src} arrays` : ''}`
+                        : src ? `Reported by ${src}` : undefined}
+                      className={`text-xs px-3 py-1.5 rounded border transition-colors ${
+                        metricKey === m.key
+                          ? 'bg-brand-600/20 text-brand-400 border-brand-500/40'
+                          : unavailable
+                            ? 'text-gray-600 border-gray-800 cursor-not-allowed'
+                            : 'text-gray-400 border-gray-700 hover:border-gray-500'
+                      }`}
+                    >
+                      {m.label}
+                      {unavailable && (
+                        <span className="ml-1 text-[10px] text-gray-600">
+                          ({reportedBy[m.key]?.length === 1 ? `${reportedBy[m.key][0]} only` : 'no data'})
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
               </div>
             </div>
           ))}
@@ -401,8 +512,19 @@ export default function Analytics() {
 
       {!isLoading && chartData.length === 0 && (
         <div className="card text-center py-12 text-gray-500">
-          No <span className="text-gray-300">{metric.label}</span> data in this range.
-          {metric.hint && <span className="block text-xs mt-1">Reported by: {metric.hint}.</span>}
+          {emptyReason ? (
+            <>
+              <span className="text-gray-300">{emptyReason}</span>
+              <span className="block text-xs mt-1">Change the vendor / group / array filter, or pick another metric.</span>
+            </>
+          ) : (
+            <>
+              No <span className="text-gray-300">{metric.label}</span> data in this range.
+              {sourceLabel(metric) && (
+                <span className="block text-xs mt-1">Reported by: {sourceLabel(metric)} arrays.</span>
+              )}
+            </>
+          )}
         </div>
       )}
 
@@ -410,7 +532,9 @@ export default function Analytics() {
         <div className="card">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-semibold text-gray-300">{metric.label}</h3>
-            {metric.hint && <span className="text-[11px] text-gray-600">{metric.hint}</span>}
+            {sourceLabel(metric) && (
+              <span className="text-[11px] text-gray-600">Reported by {sourceLabel(metric)}</span>
+            )}
           </div>
           <ResponsiveContainer width="100%" height={380}>
             <LineChart data={chartData}>
