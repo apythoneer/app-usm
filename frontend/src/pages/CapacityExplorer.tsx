@@ -5,17 +5,22 @@ import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts'
 import { arraysApi } from '@/api/arrays'
-import { formatTB as tb, formatTBTick as tbTick } from '@/utils/formatters'
+import { formatTB as tb, formatTBTick as tbTick, vendorName } from '@/utils/formatters'
 import type { CapacityHistoryResponse, CapacityHistoryPoint } from '@/api/types'
 import {
-  DEFAULT_CAPACITY_RESERVE_PCT, capacityTextClass, effectiveUsable, effectiveUtilPct, reserveTooltip,
+  CAPACITY_COLORS, CAPACITY_CRIT_PCT, CAPACITY_WARN_PCT, DEFAULT_CAPACITY_RESERVE_PCT,
+  capacityHex, capacityLevel, capacityTextClass, effectiveUsable, effectiveUtilPct, reserveTooltip,
+  splitCapacity,
 } from '@/utils/capacity'
 
 // Match the dashboard's existing recharts palette (the brand here). Used vs Free
 // are components of the SAME measure (TiB), so a stacked area is one measure split
 // into parts — not a dual-axis chart.
-const C_USED = '#2A78D6'   // brand blue
-const C_FREE = '#4b5563'   // muted gray (headroom)
+// Used + effective free + reserve stack to the vendor's usable capacity; the
+// reserve (magenta) is the operating overhead that effective usable leaves out.
+const C_USED = CAPACITY_COLORS.used
+const C_FREE = CAPACITY_COLORS.free
+const C_RESERVE = CAPACITY_COLORS.reserve
 // An array that misses a day keeps its last reading for up to this many days, so
 // a collection gap doesn't show as a capacity "cliff"; after that it drops out.
 const FILL_DAYS = 3
@@ -114,7 +119,10 @@ export default function CapacityExplorer() {
         if (!hit && gap(d, p.d) > FILL_DAYS) continue
         used += p.used_tb; total += p.total_tb
       }
-      return { d, used: Math.round(used), free: Math.round(Math.max(total - used, 0)), usable: Math.round(total) }
+      const sp = splitCapacity(used, total, reserve)
+      return { d, used: Math.round(sp.used), free: Math.round(sp.free), reserve: Math.round(sp.reserve),
+               reserveInUse: Math.round(sp.reserveInUse), effective: Math.round(sp.effective),
+               usable: Math.round(total) }
     })
     // arrays counted in the last point (reported within FILL_DAYS of it)
     const lastDay = days[days.length - 1]
@@ -123,7 +131,7 @@ export default function CapacityExplorer() {
       if (lastDay && gap(lastDay, p.d) <= FILL_DAYS) current.set(a, p)
     }
     return { series, lastByArray: current }
-  }, [points, selected])
+  }, [points, selected, reserve])
 
   // KPIs = the chart's last point. Utilisation is capacity-weighted
   // (sum used / sum EFFECTIVE usable), not a mean of per-array percentages.
@@ -135,6 +143,24 @@ export default function CapacityExplorer() {
     const usedPct = effectiveUtilPct(totalUsed, totalUsable, reserve) ?? 0
     return { n, totalUsed, totalUsable, usedPct, freePct: totalUsable > 0 ? Math.max(100 - usedPct, 0) : 0 }
   }, [lastByArray, reserve])
+
+  // Effective capacity per platform in the selection (+ the whole selection first).
+  const effRows = useMemo(() => {
+    const vendorOf = new Map(arrays.map((a) => [a.array_name, a.vendor]))
+    const by = new Map<string, { used: number; usable: number; n: number }>()
+    for (const [a, p] of lastByArray) {
+      const v = vendorOf.get(a) ?? 'other'
+      const g = by.get(v) ?? { used: 0, usable: 0, n: 0 }
+      g.used += p.used_tb; g.usable += p.total_tb; g.n += 1
+      by.set(v, g)
+    }
+    const row = (name: string, g: { used: number; usable: number; n: number }, total = false) => {
+      const eff = effectiveUsable(g.usable, reserve)
+      return { name, total, n: g.n, used: g.used, eff, pct: eff > 0 ? (g.used / eff) * 100 : null }
+    }
+    const rows = [...by.entries()].map(([v, g]) => row(vendorName(v), g)).sort((x, y) => y.eff - x.eff)
+    return [row('All selected', { used: kpi.totalUsed, usable: kpi.totalUsable, n: kpi.n }, true), ...rows]
+  }, [arrays, lastByArray, reserve, kpi])
 
   // per-array list (latest), busiest first
   const arrayRows = useMemo(() => {
@@ -239,15 +265,18 @@ export default function CapacityExplorer() {
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <KpiCard label="Arrays" value={String(kpi.n)} />
           <KpiCard label="Total Usable" value={tb(kpi.totalUsable)}
-            sub={`${tb(Math.max(kpi.totalUsable - kpi.totalUsed, 0))} free · ${tb(effectiveUsable(kpi.totalUsable, reserve))} effective (−${reserve}%)`} />
+            sub={`${tb(effectiveUsable(kpi.totalUsable, reserve))} effective · ${tb(kpi.totalUsable - effectiveUsable(kpi.totalUsable, reserve))} reserve (${reserve}%)`} />
           <KpiCard label="Used" value={tb(kpi.totalUsed)} sub={`of ${tb(kpi.totalUsable)} usable`} />
           <KpiCard label="Used %" value={`${kpi.usedPct.toFixed(1)}%`} sub={`used / effective usable (−${reserve}%)`} />
           <KpiCard label="Free %" value={`${kpi.freePct.toFixed(1)}%`} sub="free / effective usable" />
         </div>
 
+        {/* Effective capacity: used against effective usable, per platform */}
+        {kpi.n > 0 && <EffectiveCapacity rows={effRows} reserve={reserve} />}
+
         {/* Capacity trend */}
         <div className="card">
-          <h3 className="text-sm font-semibold text-gray-300 mb-2">Capacity Trend <span className="text-gray-600 text-xs">— Used vs Free, {kpi.n} arrays · complete days (UTC), gaps up to {FILL_DAYS}d carried forward</span></h3>
+          <h3 className="text-sm font-semibold text-gray-300 mb-2">Capacity Trend <span className="text-gray-600 text-xs">— Used · Free · Reserve ({reserve}%), {kpi.n} arrays · complete days (UTC), gaps up to {FILL_DAYS}d carried forward</span></h3>
           {isError ? (
             <p className="text-red-400 text-sm py-8 text-center">Failed to load capacity history.</p>
           ) : isLoading ? (
@@ -260,12 +289,11 @@ export default function CapacityExplorer() {
                 <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
                 <XAxis dataKey="d" tick={{ fill: '#9ca3af', fontSize: 11 }} minTickGap={40} />
                 <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} tickFormatter={tbTick} width={64} />
-                <Tooltip contentStyle={{ background: '#1f2937', border: '1px solid #374151', borderRadius: 8 }}
-                  itemStyle={{ color: '#e5e7eb' }} labelStyle={{ color: '#e5e7eb' }}
-                  formatter={(v: number, n: string) => [tb(v), n]} />
+                <Tooltip content={<TrendTooltip reserve={reserve} />} />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Area type="monotone" dataKey="used" name="Used" stackId="1" stroke={C_USED} fill={C_USED} fillOpacity={0.85} strokeWidth={2} />
-                <Area type="monotone" dataKey="free" name="Free" stackId="1" stroke={C_FREE} fill={C_FREE} fillOpacity={0.5} strokeWidth={2} />
+                <Area isAnimationActive={false} type="monotone" dataKey="used" name="Used" stackId="1" stroke={C_USED} fill={C_USED} fillOpacity={0.85} strokeWidth={2} />
+                <Area isAnimationActive={false} type="monotone" dataKey="free" name="Free (effective)" stackId="1" stroke={C_FREE} fill={C_FREE} fillOpacity={0.5} strokeWidth={2} />
+                <Area isAnimationActive={false} type="monotone" dataKey="reserve" name={`Reserve (${reserve}%)`} stackId="1" stroke={C_RESERVE} fill={C_RESERVE} fillOpacity={0.35} strokeWidth={2} />
               </AreaChart>
             </ResponsiveContainer>
           )}
@@ -306,6 +334,95 @@ export default function CapacityExplorer() {
             </table>
           </div>
         </div>
+      </div>
+    </div>
+  )
+}
+
+// ── Trend tooltip: the three parts plus effective / vendor usable ───────────────
+type TrendPoint = { d: string; used: number; free: number; reserve: number; reserveInUse: number; effective: number; usable: number }
+
+function TrendTooltip({ active, payload, reserve }: { active?: boolean; payload?: { payload: TrendPoint }[]; reserve: number }) {
+  if (!active || !payload?.length) return null
+  const p = payload[0].payload
+  const pct = p.effective > 0 ? (p.used / p.effective) * 100 : null
+  const row = (color: string | null, label: string, value: string, strong = false) => (
+    <div className="flex items-center justify-between gap-4">
+      <span className="flex items-center gap-1.5 text-gray-400">
+        {color && <span className="w-2.5 h-2.5 rounded-sm" style={{ background: color }} />}{label}
+      </span>
+      <span className={strong ? 'text-gray-100 font-medium' : 'text-gray-200'}>{value}</span>
+    </div>
+  )
+  return (
+    <div className="bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs space-y-0.5 min-w-[220px]">
+      <div className="text-gray-200 font-medium mb-1">{p.d}</div>
+      {row(C_USED, 'Used', tb(p.used), true)}
+      {row(C_FREE, 'Free (effective)', tb(p.free))}
+      {row(C_RESERVE, `Reserve (${reserve}%)`, p.reserveInUse > 0 ? `${tb(p.reserve)} · ${tb(p.reserveInUse)} in use` : tb(p.reserve))}
+      <div className="border-t border-gray-700 my-1" />
+      {row(null, 'Effective usable', tb(p.effective))}
+      {row(null, 'Vendor usable', tb(p.usable))}
+      {pct != null && row(null, 'Used % (effective)', `${pct.toFixed(1)}%`)}
+    </div>
+  )
+}
+
+// ── Effective capacity meter list ───────────────────────────────────────────────
+// One row per platform: used against EFFECTIVE usable (100% = effective usable,
+// the reserve excluded). Ticks mark the amber (65%) and red (75%) thresholds; a
+// row past 100% is eating into the reserve. The fill takes the status colour, and
+// the level is also written out, so colour is never the only signal.
+type EffRow = { name: string; total: boolean; n: number; used: number; eff: number; pct: number | null }
+
+function EffectiveCapacity({ rows, reserve }: { rows: EffRow[]; reserve: number }) {
+  const scaleMax = Math.max(100, ...rows.map((r) => (r.pct ?? 0) * 1.05))
+  const x = (pct: number) => `${(Math.min(pct, scaleMax) / scaleMax) * 100}%`
+  const levelLabel = (pct: number | null) => {
+    const lv = capacityLevel(pct)
+    if (pct != null && pct > 100) return 'into reserve'
+    return lv === 'critical' ? 'critical' : lv === 'warning' ? 'warning' : ''
+  }
+  return (
+    <div className="card">
+      <div className="flex items-baseline justify-between mb-3 gap-3 flex-wrap">
+        <h3 className="text-sm font-semibold text-gray-300">
+          Effective capacity <span className="text-gray-600 text-xs">— used ÷ effective usable (vendor usable − {reserve}% reserve)</span>
+        </h3>
+        <span className="text-[11px] text-gray-500 flex items-center gap-3">
+          <span className="flex items-center gap-1"><span className="inline-block w-px h-3 bg-amber-400" />{CAPACITY_WARN_PCT}% warning</span>
+          <span className="flex items-center gap-1"><span className="inline-block w-px h-3 bg-red-400" />{CAPACITY_CRIT_PCT}% critical</span>
+          <span className="flex items-center gap-1"><span className="inline-block w-0.5 h-3 bg-gray-300" />100% = effective usable</span>
+        </span>
+      </div>
+      <div className="space-y-2.5" role="table" aria-label="Effective capacity by platform">
+        {rows.map((r) => {
+          const pct = r.pct
+          const label = levelLabel(pct)
+          return (
+            <div key={r.name} role="row"
+              className={`grid grid-cols-[minmax(7rem,10rem)_1fr_auto] items-center gap-3 ${r.total ? 'pb-2 border-b border-gray-800' : ''}`}
+              title={`${r.name}: ${tb(r.used)} used of ${tb(r.eff)} effective usable${pct != null ? ` (${pct.toFixed(1)}%)` : ''} · ${r.n} arrays`}>
+              <span role="cell" className={`text-xs truncate ${r.total ? 'text-gray-100 font-semibold' : 'text-gray-300'}`}>
+                {r.name} <span className="text-gray-600 font-normal">({r.n})</span>
+              </span>
+              <div role="cell" className="relative h-3 rounded bg-gray-800">
+                {pct != null && (
+                  <div className="absolute inset-y-0 left-0 rounded" style={{ width: x(pct), background: capacityHex(pct) }} />
+                )}
+                {[CAPACITY_WARN_PCT, CAPACITY_CRIT_PCT].map((t) => (
+                  <span key={t} className={`absolute -top-0.5 -bottom-0.5 w-px ${t === CAPACITY_CRIT_PCT ? 'bg-red-400/80' : 'bg-amber-400/80'}`} style={{ left: x(t) }} />
+                ))}
+                <span className="absolute -top-1 -bottom-1 w-0.5 bg-gray-300" style={{ left: x(100) }} />
+              </div>
+              <span role="cell" className="text-xs text-right tabular-nums w-48">
+                <span className={capacityTextClass(pct)}>{pct != null ? `${pct.toFixed(1)}%` : '—'}</span>
+                <span className="text-gray-500"> · {tb(r.used)} / {tb(r.eff)}</span>
+                {label && <span className={`ml-1 ${capacityTextClass(pct)}`}>{label}</span>}
+              </span>
+            </div>
+          )
+        })}
       </div>
     </div>
   )

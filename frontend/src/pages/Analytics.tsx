@@ -7,7 +7,7 @@ import {
 import { ChevronDown, ChevronRight, X } from 'lucide-react'
 import { arraysApi } from '@/api/arrays'
 import type { ArraySummary, TrendPoint } from '@/api/types'
-import { formatIOPS, formatLatency, formatBytes, formatPct } from '@/utils/formatters'
+import { formatIOPS, formatLatency, formatBytes, formatPct, vendorName } from '@/utils/formatters'
 
 import { parseUtc } from '@/utils/time'
 
@@ -49,11 +49,6 @@ const ANALYTICS_EXCLUDED_VENDORS = ['dell']
 const isExcludedVendor = (v?: string | null) =>
   !!v && ANALYTICS_EXCLUDED_VENDORS.includes(v.toLowerCase())
 
-const VENDOR_NAMES: Record<string, string> = {
-  pure: 'Pure', netapp: 'NetApp', hpe: 'HPE', dell: 'Dell', hitachi: 'Hitachi',
-  oracle: 'Oracle', nimble: 'Nimble', commvault: 'Commvault', veeam: 'Veeam',
-}
-const vendorName = (v: string) => VENDOR_NAMES[v.toLowerCase()] ?? v
 
 // A metric = how to pull a single number out of a bucketed TrendPoint + how to
 // render it. `accessor` returns null when the array/vendor doesn't report it,

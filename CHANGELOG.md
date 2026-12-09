@@ -133,6 +133,17 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Changed
+- **Capacity: the 25% reserve is visible, and effective capacity has its own view.**
+  - The Capacity Trend (top of `/capacity`) and the Used · Free · Reserve by Platform/Cloud
+    bars now split vendor usable into **Used**, **Free (effective)** and **Reserve (25%)**
+    (magenta), instead of one "Free" that hid the reserve. The trend tooltip also gives
+    effective usable, vendor usable, used % of effective, and how much reserve is in use
+    once an array runs past effective usable.
+  - New **Effective capacity** card: one bar per platform (plus the whole selection) of used ÷
+    effective usable, with the 65% / 75% thresholds and the 100% (= effective usable) mark;
+    a row past 100% is eating into the reserve. The level is written out next to the figure.
+  - Vendor display names (NetApp, HPE) on these charts; one shared `vendorName` helper.
+  - Colours checked with a palette validator on the dark card surface. Frontend only.
 - **Capacity colours: amber at 65%, red at 75%** (#141; was 75% / 90%, with 70/85 and 85 in a few
   places). One definition everywhere — Dashboard, Capacity, capacity explorer, Fleet — applied
   to utilisation of effective usable; the trend chart shows both lines. Configurable for the
