@@ -22,6 +22,14 @@ ALERT_SORT_COLS = {
     "event_occurrences",
 }
 
+# "Paged to Datadog": datadog_notified is stamped when the event is sent and
+# cleared again once the recovery ('ok') event is sent (push_datadog_resolutions),
+# so a resolved alert that paged keeps only its event id / link.
+PAGED_SQL = (
+    "(m.datadog_notified IS NOT NULL OR COALESCE(m.datadog_event_id, '') <> '' "
+    "OR COALESCE(m.datadog_event_url, '') <> '')"
+)
+
 
 def _fetch_alerts(
     array_name: Optional[str],
@@ -33,6 +41,7 @@ def _fetch_alerts(
     offset: int,
     sort_by: Optional[str] = None,
     sort_dir: str = "desc",
+    paged: Optional[bool] = None,
 ) -> dict:
     # Filters compare case-insensitively, as SQL Server's collation did (Postgres
     # compares text exactly, so ?severity=Critical matched nothing).
@@ -64,6 +73,14 @@ def _fetch_alerts(
             where.append(f"LOWER(m.array_name) NOT IN ({', '.join('?' * len(excluded))})")
             params.extend(excluded)
 
+    # Paged filter: applied after collapsing in the Active view (like severity), so it
+    # matches the badge on the row that is shown.
+    paged_filter = None
+    if paged is not None:
+        paged_filter = PAGED_SQL if paged else f"NOT {PAGED_SQL}"
+        if resolved is not False:
+            where.append(paged_filter)
+
     where_clause = " WHERE " + " AND ".join(where)
 
     # Active view: one row per open problem (array + event + component) — the
@@ -91,6 +108,8 @@ def _fetch_alerts(
         if sev_filter:
             outer_where += f" AND {sev_filter}"
             params.append(severity)
+        if paged_filter:
+            outer_where += f" AND {paged_filter}"
     else:
         source = f"{SCHEMA}.messages m WITH (NOLOCK)"
         outer_where = where_clause
@@ -136,11 +155,12 @@ async def list_alerts(
     offset: int = Query(default=0, ge=0),
     sort_by: Optional[str] = Query(default=None),
     sort_dir: str = Query(default="desc"),
+    paged: Optional[bool] = Query(default=None, description="true = only alerts sent to Datadog"),
 ):
     """List alerts with pagination, filtering, and sorting."""
     result = await run_in_threadpool(
         _fetch_alerts, array_name, severity, vendor, resolved, suppressed,
-        limit, offset, sort_by, sort_dir,
+        limit, offset, sort_by, sort_dir, paged,
     )
     return {
         "total": result["total"],
@@ -170,6 +190,8 @@ def _row_to_alert(row: dict) -> AlertSchema:
         datadog_notified=iso_utc(row.get("datadog_notified")),
         datadog_event_id=row.get("datadog_event_id"),
         datadog_event_url=row.get("datadog_event_url"),
+        datadog_paged=bool(row.get("datadog_notified") or row.get("datadog_event_id")
+                           or row.get("datadog_event_url")),
         occurrence_count=row.get("occurrence_count") or 1,
         event_occurrences=row.get("event_occurrences"),
         first_seen=iso_utc(row.get("first_seen")),

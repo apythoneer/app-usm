@@ -27,6 +27,9 @@ class AlertSchema(BaseModel):
     datadog_notified: Optional[str] = None
     datadog_event_id: Optional[str] = None
     datadog_event_url: Optional[str] = None
+    # Sent to Datadog at some point. datadog_notified alone isn't enough: it is
+    # cleared once the recovery event is sent; the event id / link stay.
+    datadog_paged: bool = False
     # Recurrence: occurrence_count is this exact alert's clear→reappear count;
     # event_occurrences is the unified "how many times this event occurred on this
     # array" (SUM of occurrence_count over the same array+event signature), which is

@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, Fragment } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Filter, ChevronUp, ChevronDown, ChevronRight, Repeat } from 'lucide-react'
+import { Filter, ChevronUp, ChevronDown, ChevronRight, Repeat, HelpCircle, X } from 'lucide-react'
 import ErrorState from '@/components/common/ErrorState'
 import Pagination from '@/components/common/Pagination'
 import VendorBadge from '@/components/common/VendorBadge'
@@ -8,7 +8,7 @@ import { arraysApi } from '@/api/arrays'
 import { alertsApi } from '@/api/alerts'
 import { severityBg } from '@/utils/formatters'
 import type { Alert, ArraySummary, Severity } from '@/api/types'
-import { fmtDateTime } from '@/utils/time'
+import { fmtDateTime, parseUtc } from '@/utils/time'
 
 const PAGE_SIZE = 50
 const SEVERITIES: Severity[] = ['critical', 'warning', 'info']
@@ -25,6 +25,64 @@ const STATUSES: { key: StatusFilter; label: string }[] = [
 // "Reported". Anything unparseable falls back to the raw text.
 function fmtTs(v?: string | null): string {
   return fmtDateTime(v, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+}
+
+// How long an alert was (or has been) open: array-reported open -> resolve time,
+// or -> now while active. "—" when either end is missing or unparseable.
+function fmtDuration(opened?: string | null, closed?: string | null, active?: boolean): string {
+  const start = parseUtc(opened)
+  const end = active ? new Date() : parseUtc(closed)
+  if (!start || !end) return '—'
+  const mins = Math.floor((end.getTime() - start.getTime()) / 60_000)
+  if (mins < 0) return '—'
+  if (mins < 1) return '<1m'
+  const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60
+  if (d > 0) return h ? `${d}d ${h}h` : `${d}d`
+  return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`
+}
+
+// ── Datadog paging ────────────────────────────────────────────────────────────
+
+const DD_TICKET_NOTE = 'Datadog correlation opens a ServiceNow incident (or adds it to one already open)'
+
+function ddTooltip(a: Alert): string {
+  const sent = a.datadog_notified ? `Sent to Datadog ${fmtTs(a.datadog_notified)}` : 'Sent to Datadog'
+  const rec = a.resolved
+    ? (a.datadog_notified ? ' · recovery not sent yet (retried each collection)' : ' · recovery sent when it cleared')
+    : ''
+  return `${sent}${rec} — ${DD_TICKET_NOTE}. The incident number isn't shown here yet.`
+}
+
+function DatadogBadge({ alert }: { alert: Alert }) {
+  const cls = 'inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-violet-500/15 text-violet-300 border-violet-500/30'
+  return alert.datadog_event_url
+    ? <a href={alert.datadog_event_url} target="_blank" rel="noreferrer" title={ddTooltip(alert)}
+         onClick={(e) => e.stopPropagation()} className={`${cls} hover:bg-violet-500/25`}>Datadog</a>
+    : <span className={cls} title={ddTooltip(alert)}>Datadog</span>
+}
+
+// When does an alert open a ticket? Shown from the "?" on the Paged column.
+function DatadogHelp({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="relative rounded-lg border border-violet-500/30 bg-violet-500/5 px-4 py-3 pr-9 text-xs text-gray-300 space-y-1.5">
+      <button onClick={onClose} className="absolute right-2 top-2 text-gray-500 hover:text-gray-300" title="Close">
+        <X size={14} />
+      </button>
+      <div className="font-semibold text-gray-200">When does an alert open a ticket?</div>
+      <p>
+        An alert is sent to Datadog (<span className="text-violet-300">paged</span>) only when Datadog paging is
+        switched on and the alert is inside the paging scope set in <span className="text-gray-100">Settings → Datadog</span>:
+        its vendor × location is ticked, its severity is ticked (info never pages), and no mute rule matches it.
+        Only alerts that open after paging was switched on are sent, and each is sent once.
+      </p>
+      <p>
+        Datadog then groups related events into a work item, and the work item opens one ServiceNow incident
+        (or joins one already open). The incident is created by Datadog; its number isn't shown here yet.
+        When the alert clears on the array, ORBITS sends Datadog a recovery.
+      </p>
+      <p className="text-gray-500">Paging is off in the dev environment, so nothing shows as paged there.</p>
+    </div>
+  )
 }
 
 // ── Sort header ───────────────────────────────────────────────────────────────
@@ -55,9 +113,11 @@ function SortHeader({ label, field, sortBy, sortDir, onSort, align = 'left' }: {
 
 // ── Expanded detail row ─────────────────────────────────────────────────────────
 
-function DetailField({ label, value, mono }: { label: string; value?: React.ReactNode; mono?: boolean }) {
+function DetailField({ label, value, mono, className }: {
+  label: string; value?: React.ReactNode; mono?: boolean; className?: string
+}) {
   return (
-    <div>
+    <div className={className}>
       <div className="text-[10px] uppercase tracking-wide text-gray-500">{label}</div>
       <div className={`text-xs text-gray-200 break-words ${mono ? 'font-mono' : ''}`}>
         {value === undefined || value === null || value === '' ? <span className="text-gray-600">—</span> : value}
@@ -97,25 +157,45 @@ function AlertDetail({ alert, colSpan }: { alert: Alert; colSpan: number }) {
           <DetailField label="Actual" value={alert.actual} />
           <DetailField label="Status" value={
             alert.resolved
-              ? <span className="text-green-400">Resolved{alert.closed ? ` · ${fmtTs(alert.closed)}` : ''}</span>
-              : <span className="text-amber-400">Active</span>
+              ? <>
+                  <span className="text-green-400">Resolved{alert.closed ? ` · ${fmtTs(alert.closed)}` : ''}</span>
+                  <div className="text-gray-500"
+                       title="ORBITS resolves an alert when the array stops reporting it. Alerts aren't resolved by hand here.">
+                    by Auto (cleared on array) · open {fmtDuration(alert.opened, alert.closed)}
+                  </div>
+                </>
+              : <>
+                  <span className="text-amber-400">Active</span>
+                  <div className="text-gray-500">open {fmtDuration(alert.opened, null, true)}</div>
+                </>
           } />
 
-          <DetailField label="Datadog" value={
-            alert.datadog_notified
-              ? (alert.datadog_event_url
-                  ? <a href={alert.datadog_event_url} target="_blank" rel="noreferrer"
-                       className="text-green-400 hover:underline" title={`Event ${alert.datadog_event_id || ''}`}>Paged ✓ · view event ↗</a>
-                  : <span className="text-green-400" title={alert.datadog_event_id || alert.datadog_notified}>Paged ✓</span>)
-              : <span className="text-gray-500">not paged</span>
+          <DetailField label="Datadog" className="col-span-2" value={
+            alert.datadog_paged
+              ? <>
+                  <span className="text-violet-300">
+                    {alert.datadog_notified ? `Sent ${fmtTs(alert.datadog_notified)}` : 'Sent'}
+                    {alert.resolved && (alert.datadog_notified
+                      ? <span className="text-gray-400"> · recovery not sent yet (retried each collection)</span>
+                      : <span className="text-gray-400"> · recovery sent when it cleared</span>)}
+                  </span>
+                  {alert.datadog_event_url && <>
+                    {' · '}
+                    <a href={alert.datadog_event_url} target="_blank" rel="noreferrer"
+                       className="text-violet-300 hover:underline" title={`Event ${alert.datadog_event_id || ''}`}>view event ↗</a>
+                  </>}
+                  <div className="text-gray-500">{DD_TICKET_NOTE}; its number isn't shown here yet.</div>
+                </>
+              : <span className="text-gray-500">Not paged — paging off, or outside the paging scope (Settings → Datadog)</span>
           } />
           <DetailField label="Teams" value={
             alert.teams_notified
               ? <span className="text-green-400" title={alert.teams_notified}>Sent ✓</span>
               : <span className="text-gray-500">—</span>
           } />
-          <DetailField label="Vendor" value={<VendorBadge vendor={alert.vendor} />} />
-          <DetailField label="Array" value={alert.array_name} mono />
+          <DetailField label="Array" value={
+            <span className="inline-flex items-center gap-2"><VendorBadge vendor={alert.vendor} /><span className="font-mono">{alert.array_name}</span></span>
+          } />
         </div>
       </td>
     </tr>
@@ -133,9 +213,11 @@ export default function Alerts() {
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState('desc')
   const [expanded, setExpanded] = useState<number | null>(null)
+  const [pagedOnly, setPagedOnly] = useState(false)
+  const [showDdHelp, setShowDdHelp] = useState(false)
 
   // Reset offset on filter change
-  useEffect(() => { setOffset(0); setExpanded(null) }, [severity, vendorFilter, arrayFilter, status])
+  useEffect(() => { setOffset(0); setExpanded(null) }, [severity, vendorFilter, arrayFilter, status, pagedOnly])
 
   // Array list for filters
   const { data: arrays = [] } = useQuery<ArraySummary[]>({
@@ -158,7 +240,7 @@ export default function Alerts() {
   }
 
   const { data: result, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['alerts', severity, vendorFilter, arrayFilter, status, offset, sortBy, sortDir],
+    queryKey: ['alerts', severity, vendorFilter, arrayFilter, status, pagedOnly, offset, sortBy, sortDir],
     queryFn: () => alertsApi.list({
       severity,
       vendor: vendorFilter || undefined,
@@ -166,6 +248,7 @@ export default function Alerts() {
       // active -> resolved:false, resolved -> resolved:true, all -> omit the filter
       // (backend treats absent `resolved` as "both").
       resolved: status === 'all' ? undefined : status === 'resolved',
+      paged: pagedOnly || undefined,
       limit: PAGE_SIZE,
       offset,
       sort_by: sortBy || undefined,
@@ -175,7 +258,11 @@ export default function Alerts() {
 
   const alerts = result?.data ?? []
   const total = result?.total ?? 0
-  const COLS = 10  // expand + severity + array + vendor + event + component + occ + reported + seen + datadog
+  // The Resolved column is empty in the Active view, so it is hidden there.
+  const showResolved = status !== 'active'
+  // expand + severity + array + vendor + event + component + occ + reported + seen
+  // + [resolved] + duration + paged
+  const COLS = showResolved ? 12 : 11
 
   function toggle(id?: number) {
     if (id == null) return
@@ -231,6 +318,14 @@ export default function Alerts() {
           {uniqueArrays.map((a) => <option key={a} value={a}>{a}</option>)}
         </select>
 
+        <button
+          onClick={() => setPagedOnly((v) => !v)}
+          title="Only alerts that were sent to Datadog"
+          className={`text-xs px-3 py-1.5 rounded border ${pagedOnly
+            ? 'bg-violet-500/15 text-violet-300 border-violet-500/30'
+            : 'text-gray-400 border-gray-700 hover:border-gray-500'}`}
+        >Paged only</button>
+
         {/* Status filter: Active / Resolved / All */}
         <div className="ml-auto inline-flex rounded-lg border border-gray-700 overflow-hidden">
           {STATUSES.map((s) => (
@@ -246,6 +341,8 @@ export default function Alerts() {
           ))}
         </div>
       </div>
+
+      {showDdHelp && <DatadogHelp onClose={() => setShowDdHelp(false)} />}
 
       {/* Table */}
       <div className="card">
@@ -270,7 +367,19 @@ export default function Alerts() {
                     <SortHeader label="Occurrences" field="event_occurrences" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
                     <SortHeader label="Reported (array)" field="opened" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
                     <SortHeader label="Seen (platform)" field="last_seen" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
-                    <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Datadog</th>
+                    {showResolved && <SortHeader label="Resolved" field="closed" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />}
+                    <th className="px-3 py-2 text-left text-xs text-gray-500 uppercase tracking-wide whitespace-nowrap"
+                        title="Open → resolved, or open so far for an active alert">Duration</th>
+                    <th className="px-3 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">
+                      <span className="inline-flex items-center gap-1">
+                        Paged
+                        <button
+                          onClick={() => setShowDdHelp((v) => !v)}
+                          className={`hover:text-gray-300 ${showDdHelp ? 'text-violet-300' : ''}`}
+                          title="When does an alert open a ticket? An alert pages only if Datadog paging is on and it matches the paging scope in Settings → Datadog (vendor × location, severity, not muted). Datadog then opens the ServiceNow incident. Click for details."
+                        ><HelpCircle size={12} /></button>
+                      </span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-800/50">
@@ -294,7 +403,7 @@ export default function Alerts() {
                           <td className="px-4 py-2 font-mono text-xs text-gray-200">{alert.array_name}</td>
                           <td className="px-4 py-2 text-xs"><VendorBadge vendor={alert.vendor} /></td>
                           <td className="px-4 py-2 text-xs text-gray-300 max-w-xs truncate" title={alert.event || ''}>{alert.event || '—'}</td>
-                          <td className="px-4 py-2 text-xs text-gray-400">{alert.component_name || '—'}</td>
+                          <td className="px-4 py-2 text-xs text-gray-400 max-w-[12rem] truncate" title={alert.component_name || ''}>{alert.component_name || '—'}</td>
                           <td className="px-4 py-2 text-xs text-right">
                             {occ > 1
                               ? <span className="inline-flex items-center gap-1 text-amber-400 font-medium" title="Times this event occurred on this array">
@@ -304,9 +413,19 @@ export default function Alerts() {
                           </td>
                           <td className="px-4 py-2 text-xs text-gray-400 whitespace-nowrap" title={alert.opened || ''}>{fmtTs(alert.opened)}</td>
                           <td className="px-4 py-2 text-xs text-gray-500 whitespace-nowrap" title={alert.collected_at || alert.last_seen || ''}>{fmtTs(alert.last_seen || alert.collected_at)}</td>
-                          <td className="px-4 py-2 text-xs">
-                            {alert.datadog_notified
-                              ? <span className="text-green-400" title={`Paged to Datadog · ${alert.datadog_notified}`}>&#10003;</span>
+                          {showResolved && (
+                            <td className="px-4 py-2 text-xs whitespace-nowrap" title={alert.closed || ''}>
+                              {alert.resolved
+                                ? <span className="text-green-400/80">{fmtTs(alert.closed)}</span>
+                                : <span className="text-gray-600">—</span>}
+                            </td>
+                          )}
+                          <td className="px-3 py-2 text-xs text-gray-400 whitespace-nowrap tabular-nums">
+                            {fmtDuration(alert.opened, alert.closed, !alert.resolved)}
+                          </td>
+                          <td className="px-3 py-2 text-xs">
+                            {alert.datadog_paged
+                              ? <DatadogBadge alert={alert} />
                               : <span className="text-gray-600">—</span>}
                           </td>
                         </tr>
