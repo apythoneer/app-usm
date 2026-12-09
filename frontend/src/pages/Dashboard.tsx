@@ -2,7 +2,7 @@ import { useState, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
-  Server, AlertTriangle, Database, Activity, Zap, Clock,
+  Server, AlertTriangle, Database, Activity,
   BarChart2, Users, ChevronDown, ChevronRight, ChevronUp, X, HardDrive,
   Cloud, Building2, Search, Filter,
 } from 'lucide-react'
@@ -304,10 +304,6 @@ function ArrayRow({ array, onDblClick }: { array: ArraySummary; onDblClick: () =
           {sc.label}
         </span>
       </td>
-      <td className="px-4 py-2.5 text-sm text-gray-300 text-right font-mono">{formatIOPS(array.total_iops)}</td>
-      <td className="px-4 py-2.5 text-sm text-gray-300 text-right font-mono">
-        {formatLatency(array.read_latency_us)} / {formatLatency(array.write_latency_us)}
-      </td>
       <td className="px-4 py-2.5 text-sm text-right">
         <div className="flex items-center gap-2 justify-end">
           <span className={
@@ -344,8 +340,6 @@ function ArrayTable({ arrays, onDblClick }: { arrays: ArraySummary[]; onDblClick
             <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Vendor</th>
             <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Model</th>
             <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Status</th>
-            <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">IOPS</th>
-            <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">Latency R/W</th>
             <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">Used</th>
             <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">Total</th>
           </tr>
@@ -826,7 +820,7 @@ export default function Dashboard() {
       )}
 
       {/* Fleet stat cards — clickable */}
-      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <StatCard icon={Server} label="Arrays"
           value={String(fleet?.total_arrays ?? arrays.length)}
           sub={fleet?.reporting_arrays != null && fleet.reporting_arrays !== fleet.total_arrays
@@ -843,12 +837,6 @@ export default function Dashboard() {
           onClick={() => navigate('/capacity')} />
         <StatCard icon={BarChart2} label="Data Reduction"
           value={fleet?.avg_data_reduction != null ? formatReduction(fleet.avg_data_reduction) : '—'}
-          onClick={() => navigate('/analytics')} />
-        <StatCard icon={Zap} label="Total IOPS"
-          value={fleet?.total_iops != null ? formatIOPS(fleet.total_iops) : '—'}
-          onClick={() => navigate('/analytics')} />
-        <StatCard icon={Clock} label="Avg Latency (R)"
-          value={fleet?.avg_read_latency_us != null ? formatLatency(fleet.avg_read_latency_us) : '—'}
           onClick={() => navigate('/analytics')} />
         <StatCard icon={Users} label="Hosts / Volumes"
           value={fleet?.total_hosts != null ? String(fleet.total_hosts) : '—'}
