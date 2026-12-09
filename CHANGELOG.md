@@ -30,6 +30,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
+- **HPE alerts no longer time out on busy arrays.** The event-log pull that carries HPE alerts
+  takes 60–90s on busy arrays (09rw ≈ 49k events in ~88s; 3vbe ~60s), longer than the
+  client's 60s read timeout, so 3vbe and five EKS arrays (01cg, 09rw, 03g8, 05k6, 02yl)
+  went stale every cycle. That call now has its own timeout (`HPE_EVENTLOG_TIMEOUT`,
+  default 180s).
+- **NetApp status shows why a cluster failed instead of "Authentication failed".** The
+  NetApp client now records the reason (connect timeout / DNS / host unreachable per
+  address tried, credentials rejected, missing KeePass entry), as the other vendors
+  already do. Unreachable CVOs had been misreported as a credentials problem.
 - **Postgres: TRY_CONVERT / TRY_PARSE no longer become strict casts** (#143). The T-SQL → Postgres
   translator guarded TRY_CAST (NULL for an unparseable value) but not its siblings: sqlglot
   turned `TRY_CONVERT(type, x)` into a plain CAST, so one odd value failed the whole query

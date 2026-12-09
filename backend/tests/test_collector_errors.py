@@ -191,6 +191,54 @@ def test_hpe_falls_back_from_fqdn_to_mgmt_ip():
     assert not c.authenticate() and c.last_error == "credentials rejected (HTTP 403 from f.example)"
 
 
+def test_netapp_reports_why_it_could_not_connect():
+    """A CVO that times out on every address used to show "Authentication failed"
+    even though its KeePass credentials were fine."""
+    from app.collectors.netapp import client as nc
+    nc.get_credentials = lambda key: {"username": "u", "password": "p"}
+    shared = Session({"cvo.example": requests.exceptions.ConnectTimeout("t"),
+                      "10.0.0.9": requests.exceptions.ConnectTimeout("t"),
+                      "cvo1": requests.exceptions.ConnectionError("Name or service not known")})
+    real_session = nc.requests.Session
+    nc.requests.Session = lambda: shared
+    try:
+        c = nc.NetAppClient("cvo1", "DII-collector account", fqdn="cvo.example", mgmt_ip="10.0.0.9")
+        assert not c.authenticate()
+        assert c.last_error == ("connect timeout (cvo.example); connect timeout (10.0.0.9); "
+                                "DNS did not resolve (cvo1)")
+        # a box that answers and rejects the login is a credentials problem
+        shared.by_host = {"cvo.example": Resp(401)}
+        assert not c.authenticate()
+        assert c.last_error == "credentials rejected (HTTP 401 from cvo.example)"
+        # success clears the previous reason
+        shared.by_host = {}
+        assert c.authenticate() and c.last_error is None
+    finally:
+        nc.requests.Session = real_session
+    nc.get_credentials = lambda key: {"username": "", "password": ""}
+    c = nc.NetAppClient("cvo1", "k", fqdn="cvo.example")
+    assert not c.authenticate() and c.last_error == "KeePass entry 'k' has no username/password"
+
+
+def test_hpe_eventlog_pull_gets_its_own_timeout():
+    """Busy arrays need 60-90s to return the event log; the client default is 60s."""
+    from app.collectors.hpe import alerts as ha
+    seen = {}
+
+    class Client:
+        def get(self, endpoint, timeout=60):
+            seen["endpoint"], seen["timeout"] = endpoint, timeout
+            return {"members": [{"id": 7, "category": 2, "severity": 2, "time": "t"},
+                                {"id": 8, "category": 1, "severity": 6, "time": "t"}]}
+
+    col = ha.HPEAlertsCollector.__new__(ha.HPEAlertsCollector)
+    col.array_name, col.client = "3vbe", Client()
+    out = col.collect()
+    assert seen["timeout"] == ha.settings.hpe_eventlog_timeout == 180
+    assert seen["endpoint"].startswith("eventlog/minutes:")
+    assert out["fetch_ok"] and [m["message_id"] for m in out["messages"]] == [7]
+
+
 def test_missing_keepass_entry_is_named():
     from app.collectors.oracle import client as oc
 
