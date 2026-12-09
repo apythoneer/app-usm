@@ -87,3 +87,13 @@ export function severityBg(severity?: string): string {
 export function usedPctColor(pct?: number | null): string {
   return capacityBarClass(pct)
 }
+
+/** Display name of a vendor key ("netapp" -> "NetApp"); unknown keys pass through. */
+const VENDOR_NAMES: Record<string, string> = {
+  pure: 'Pure', netapp: 'NetApp', hpe: 'HPE', dell: 'Dell', hitachi: 'Hitachi',
+  oracle: 'Oracle', nimble: 'Nimble', commvault: 'Commvault', veeam: 'Veeam',
+  storagegrid: 'StorageGRID',
+}
+export function vendorName(v: string): string {
+  return VENDOR_NAMES[v.toLowerCase()] ?? v
+}

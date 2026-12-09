@@ -96,3 +96,41 @@ export function useCapacityPolicy(): CapacityPolicy {
     capacity_crit_pct: CAPACITY_CRIT_PCT,
   }
 }
+
+// ── Reserve in the capacity bars ─────────────────────────────────────────────
+// Vendor usable split into three stacked parts that sum to it:
+//   used     — what is consumed (may run past effective usable, into the reserve)
+//   free     — effective free: effective usable − used (0 once used passes it)
+//   reserve  — the untouched part of the reserve: usable − max(used, effective)
+// `reserveInUse` is how much of the reserve is already consumed (0 normally).
+// Colours validated together on the dark card surface (#111827): blue vs magenta
+// pass CVD/normal-vision separation; free stays the neutral "leftover" gray.
+export const CAPACITY_COLORS = {
+  used: '#2A78D6',     // brand blue
+  free: '#4b5563',     // neutral gray (effective free)
+  reserve: '#e24d8b',  // magenta — the operating reserve, highlighted
+} as const
+
+export interface CapacitySplit {
+  used: number
+  free: number
+  reserve: number
+  reserveInUse: number
+  effective: number
+  usable: number
+}
+
+export function splitCapacity(
+  used: number, usable: number, reservePct = DEFAULT_CAPACITY_RESERVE_PCT,
+): CapacitySplit {
+  const u = Math.max(used, 0), total = Math.max(usable, 0)
+  const effective = effectiveUsable(total, reservePct)
+  return {
+    used: u,
+    free: Math.max(effective - u, 0),
+    reserve: Math.max(total - Math.max(u, effective), 0),
+    reserveInUse: Math.max(Math.min(u, total) - effective, 0),
+    effective,
+    usable: total,
+  }
+}

@@ -12,7 +12,7 @@ import {
 import { arraysApi } from '@/api/arrays'
 import { volumesApi } from '@/api/volumes'
 import CapacityExplorer from '@/pages/CapacityExplorer'
-import { formatTB as tb, formatTBSigned as tbSigned, formatTBTick as tbTick } from '@/utils/formatters'
+import { formatTB as tb, formatTBSigned as tbSigned, formatTBTick as tbTick, vendorName } from '@/utils/formatters'
 import type {
   CapacityBreakdown, CapacityBucket, VendorBucket, CloudBucket, VendorCloudBucket,
   DailyTrendResponse, TopGrowersResponse, ArrayGrowth, ArraySummary,
@@ -22,7 +22,7 @@ import type {
 import { parseUtc } from '@/utils/time'
 import {
   CAPACITY_CRIT_PCT, CAPACITY_WARN_PCT, capacityBarClass, capacityLevel, capacityTextClass,
-  effectiveUsableLabel, effectiveUtilPct, useCapacityPolicy,
+  effectiveUsableLabel, effectiveUtilPct, useCapacityPolicy, CAPACITY_COLORS, splitCapacity,
 } from '@/utils/capacity'
 import CapacityReserveInfo from '@/components/common/CapacityReserveInfo'
 
@@ -996,11 +996,18 @@ export default function Capacity() {
   const fleetEffPct = fleet ? bucketEffPct(fleet, reserve) : 0
   const fleetLevel = capacityLevel(fleetEffPct)
   const chartRows = (view === 'vendor' ? data?.by_vendor : data?.by_cloud) ?? []
-  const chartData = chartRows.map((r) => ({
-    name: view === 'vendor' ? (r as VendorBucket).vendor : (r as CloudBucket).cloud,
-    Used: r.used_tb,
-    Free: r.free_tb,
-  }))
+  // Vendor usable split into Used + effective Free + the untouched Reserve, so the
+  // reserve is visible inside each platform's total instead of hiding in "Free".
+  const reserveLabel = `Reserve (${reserve}%)`
+  const chartData = chartRows.map((r) => {
+    const sp = splitCapacity(r.used_tb, r.usable_tb, reserve)
+    return {
+      name: view === 'vendor' ? vendorName((r as VendorBucket).vendor) : (r as CloudBucket).cloud,
+      Used: sp.used,
+      'Free (effective)': sp.free,
+      [reserveLabel]: sp.reserve,
+    }
+  })
 
   return (
     <div className="space-y-4">
@@ -1069,7 +1076,7 @@ export default function Capacity() {
           <div className="card">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-sm font-semibold text-gray-300">
-                Used vs Free by {view === 'vendor' ? 'Platform' : 'Cloud'}
+                Used · Free · Reserve by {view === 'vendor' ? 'Platform' : 'Cloud'}
               </h3>
 
               <div className="flex gap-1">
@@ -1095,8 +1102,9 @@ export default function Capacity() {
                 <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickFormatter={tbTick} width={60} />
                 <Tooltip {...tooltipStyle} formatter={(v: number, name: string) => [tb(v), name]} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar dataKey="Used" stackId="cap" fill="#3b82f6" />
-                <Bar dataKey="Free" stackId="cap" fill="#374151" />
+                <Bar isAnimationActive={false} dataKey="Used" stackId="cap" fill={CAPACITY_COLORS.used} stroke="#111827" strokeWidth={1} />
+                <Bar isAnimationActive={false} dataKey="Free (effective)" stackId="cap" fill={CAPACITY_COLORS.free} stroke="#111827" strokeWidth={1} />
+                <Bar isAnimationActive={false} dataKey={reserveLabel} stackId="cap" fill={CAPACITY_COLORS.reserve} fillOpacity={0.55} stroke="#111827" strokeWidth={1} />
               </BarChart>
             </ResponsiveContainer>
           </div>
