@@ -20,6 +20,8 @@ import {
 } from '@/utils/formatters'
 
 import { fmtDateTime } from '@/utils/time'
+import { capacityLevel, capacityTextClass, effectiveUsableLabel, useCapacityPolicy } from '@/utils/capacity'
+import CapacityReserveInfo from '@/components/common/CapacityReserveInfo'
 
 // ── Cloud provider icons ─────────────────────────────────────────────────────
 
@@ -202,9 +204,14 @@ function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
               <div className="bg-gray-800 rounded-lg p-3">
                 <h4 className="text-xs text-gray-500 uppercase tracking-wide mb-2">Capacity</h4>
                 <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm">
-                  <dt className="text-gray-500">Total</dt><dd className="text-gray-200">{formatBytes(data.capacity_total_bytes)}</dd>
+                  <dt className="text-gray-500">Usable (vendor)</dt><dd className="text-gray-200">{formatBytes(data.capacity_total_bytes)}</dd>
+                  <dt className="text-gray-500">Effective usable <CapacityReserveInfo size={11} /></dt><dd className="text-gray-200">{formatBytes(data.effective_usable_bytes)}</dd>
                   <dt className="text-gray-500">Used</dt><dd className="text-gray-200">{formatBytes(data.capacity_used_bytes)}</dd>
-                  <dt className="text-gray-500">Utilization</dt><dd className="text-gray-200">{formatPct(data.capacity_used_pct)}</dd>
+                  <dt className="text-gray-500">Utilization</dt>
+                  <dd className={capacityTextClass(data.effective_util_pct)}
+                      title={`${formatPct(data.capacity_used_pct)} of vendor usable`}>
+                    {formatPct(data.effective_util_pct)} <span className="text-gray-500 font-normal">of effective</span>
+                  </dd>
                   <dt className="text-gray-500">Data Reduction</dt><dd className="text-gray-200">{formatReduction(data.data_reduction)}</dd>
                   <dt className="text-gray-500">Snapshots</dt><dd className="text-gray-200">{formatBytes(data.snapshot_space_bytes)}</dd>
                   <dt className="text-gray-500">Volumes</dt><dd className="text-gray-200">{formatBytes(data.volume_space_bytes)}</dd>
@@ -306,19 +313,15 @@ function ArrayRow({ array, onDblClick }: { array: ArraySummary; onDblClick: () =
       </td>
       <td className="px-4 py-2.5 text-sm text-right">
         <div className="flex items-center gap-2 justify-end">
-          <span className={
-            array.capacity_used_pct != null && array.capacity_used_pct >= 90
-              ? 'text-red-400 font-medium'
-              : array.capacity_used_pct != null && array.capacity_used_pct >= 75
-              ? 'text-yellow-400'
-              : 'text-gray-300'
-          }>
-            {formatPct(array.capacity_used_pct)}
+          {/* utilisation of EFFECTIVE usable (vendor usable less the reserve) */}
+          <span className={capacityTextClass(array.effective_util_pct)}
+                title={`${formatPct(array.capacity_used_pct)} of vendor usable`}>
+            {formatPct(array.effective_util_pct)}
           </span>
           <div className="w-16 h-1.5 bg-gray-700 rounded-full overflow-hidden">
             <div
-              className={`h-full rounded-full ${usedPctColor(array.capacity_used_pct)}`}
-              style={{ width: `${Math.min(array.capacity_used_pct ?? 0, 100)}%` }}
+              className={`h-full rounded-full ${usedPctColor(array.effective_util_pct)}`}
+              style={{ width: `${Math.min(array.effective_util_pct ?? 0, 100)}%` }}
             />
           </div>
         </div>
@@ -340,7 +343,9 @@ function ArrayTable({ arrays, onDblClick }: { arrays: ArraySummary[]; onDblClick
             <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Vendor</th>
             <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Model</th>
             <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Status</th>
-            <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">Used</th>
+            <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">
+              Used <span className="normal-case">(of effective)</span> <CapacityReserveInfo size={11} />
+            </th>
             <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">Total</th>
           </tr>
         </thead>
@@ -454,7 +459,8 @@ function DeploymentSection({ type, arrays, onDblClick }: {
 
 type ArraySortField =
   | 'array_name' | 'vendor' | 'model' | 'health' | 'active_alert_count'
-  | 'capacity_used_bytes' | 'capacity_total_bytes' | 'snapshot_space_bytes'
+  | 'capacity_used_bytes' | 'capacity_total_bytes' | 'effective_usable_bytes' | 'effective_util_pct'
+  | 'snapshot_space_bytes'
   | 'total_volumes' | 'total_hosts'
 
 function SortHeader({ field, label, sortBy, sortDir, onSort, align = 'left' }: {
@@ -506,6 +512,7 @@ function ArraysTableModal({ onClose, onSelectArray }: {
   const [sortBy, setSortBy] = useState<ArraySortField | ''>('array_name')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
 
+  const policy = useCapacityPolicy()
   const { data: rows = [], isLoading, isError, error, refetch } = useQuery<ArrayTableRow[]>({
     queryKey: ['arrays-table'],
     queryFn: () => arraysApi.table(),
@@ -639,6 +646,8 @@ function ArraysTableModal({ onClose, onSelectArray }: {
                     <SortHeader field="active_alert_count" label="Alerts" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
                     <SortHeader field="capacity_used_bytes" label="Used" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
                     <SortHeader field="capacity_total_bytes" label="Usable" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
+                    <SortHeader field="effective_usable_bytes" label={effectiveUsableLabel(policy.capacity_reserve_pct)} sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
+                    <SortHeader field="effective_util_pct" label="Util %" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
                     <SortHeader field="snapshot_space_bytes" label="Snapshot" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
                     <SortHeader field="total_volumes" label="Volumes" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
                     <SortHeader field="total_hosts" label="Hosts" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
@@ -676,6 +685,11 @@ function ArraysTableModal({ onClose, onSelectArray }: {
                         </td>
                         <td className="px-3 py-2 text-xs text-gray-300 text-right font-mono">{formatBytes(r.capacity_used_bytes)}</td>
                         <td className="px-3 py-2 text-xs text-gray-300 text-right font-mono">{formatBytes(r.capacity_total_bytes)}</td>
+                        <td className="px-3 py-2 text-xs text-gray-300 text-right font-mono">{formatBytes(r.effective_usable_bytes)}</td>
+                        <td className={`px-3 py-2 text-xs text-right font-mono ${capacityTextClass(r.effective_util_pct)}`}
+                            title={`${formatPct(r.capacity_used_pct)} of vendor usable; utilisation is measured against effective usable`}>
+                          {formatPct(r.effective_util_pct)}
+                        </td>
                         <td className="px-3 py-2 text-xs text-gray-400 text-right font-mono">{formatBytes(r.snapshot_space_bytes)}</td>
                         <td
                           className="px-3 py-2 text-xs text-right font-mono text-brand-400 hover:text-brand-300"
@@ -796,7 +810,10 @@ export default function Dashboard() {
   const warningCount  = fleetCounts ? fleet!.warning_alerts! : alerts.filter((a) => a.severity === 'warning').length
   const countsUnavailable = fleetCounts ? false : alertsError
   // Capacity-weighted (used / usable) — the same figure Capacity and Fleet show.
-  const utilPct = fleet?.utilization_pct ?? fleet?.avg_utilization_pct ?? null
+  // Measured against EFFECTIVE usable (usable less the capacity reserve) — the
+  // figure Capacity and Fleet colour by.
+  const utilPct = fleet?.effective_utilization_pct ?? null
+  const utilLevel = capacityLevel(utilPct)
 
   return (
     <div className="space-y-6">
@@ -829,11 +846,14 @@ export default function Dashboard() {
           onClick={() => setShowArraysTable(true)} />
         <StatCard icon={Database} label="Total Capacity"
           value={formatTB(fleet?.total_capacity_tb)}
-          sub="capacity →"
+          sub={fleet?.effective_usable_tb != null
+            ? `${formatTB(fleet.effective_usable_tb)} effective (−${fleet.capacity_reserve_pct ?? 25}%) →`
+            : 'capacity →'}
           onClick={() => navigate('/capacity')} />
         <StatCard icon={HardDrive} label="Used"
           value={formatTB(fleet?.total_used_tb)}
-          sub={utilPct != null ? `${utilPct.toFixed(1)}% of usable` : undefined}
+          sub={utilPct != null ? `${utilPct.toFixed(1)}% of effective usable` : undefined}
+          color={utilLevel === 'critical' ? 'text-red-400' : utilLevel === 'warning' ? 'text-amber-400' : undefined}
           onClick={() => navigate('/capacity')} />
         <StatCard icon={BarChart2} label="Data Reduction"
           value={fleet?.avg_data_reduction != null ? formatReduction(fleet.avg_data_reduction) : '—'}

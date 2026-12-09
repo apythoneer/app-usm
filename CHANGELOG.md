@@ -133,6 +133,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Changed
+- **Capacity colours: amber at 65%, red at 75%** (was 75% / 90%, with 70/85 and 85 in a few
+  places). One definition everywhere — Dashboard, Capacity, capacity explorer, Fleet — applied
+  to utilisation of effective usable; the trend chart shows both lines. Configurable for the
+  API with `CAPACITY_WARN_PCT` / `CAPACITY_CRIT_PCT`. Teams/Datadog capacity alerts
+  (`CAPACITY_ALERT_THRESHOLDS`, 80/90/95 of vendor usable) are unchanged.
 - **Analytics: Capacity Used removed, Dell hidden** (stakeholder review). Capacity lives
   on the Capacity page. Dell arrays (capacity-only) are left out of the Analytics page's
   vendor dropdown, array list, Top-N ranking and charts (`ANALYTICS_EXCLUDED_VENDORS`);
@@ -199,6 +204,29 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and it matches the paging scope in Settings → Datadog; Datadog then opens the
   ServiceNow incident, whose number isn't shown in ORBITS yet. A **Paged only** filter
   lists just those alerts (`GET /alerts?paged=true`).
+- **Effective usable capacity: a 25% operating reserve.** Every array's vendor usable
+  capacity is now also reported as **effective usable** = usable less
+  `CAPACITY_RESERVE_PCT` (default 25; 1 PB usable = 750 TB effective). Utilisation %
+  and its colours are measured against effective usable (used / effective usable — it can
+  pass 100%, shown red); the vendor figure stays alongside.
+  - API: new fields next to the existing ones (all unchanged): `effective_usable_bytes` /
+    `effective_util_pct` on `/arrays`, `/arrays/table`, `/arrays/{name}`;
+    `effective_usable_tb` / `effective_utilization_pct` / `capacity_reserve_pct` on
+    `/arrays/fleet-stats`; `effective_usable_tb` / `effective_free_tb` /
+    `effective_utilization_pct` on every `/analytics/capacity-breakdown` bucket; per-point
+    `effective_capacity_tb` / `effective_utilization_pct` and projection
+    `effective_usable_tb` / `effective_headroom_tb` / `effective_days_to_full` /
+    `effective_projected_full_date` on `/analytics/daily-trend`; the same plus
+    `effective_current_pct` / `effective_projected_pct` on `/analytics/forecast`;
+    `effective_util_pct` on top-growers, array-growth and fleet-overview (+ `cap_effective`);
+    `capacity_reserve_pct` on capacity-history. New `GET /analytics/capacity-policy`.
+  - UI: Capacity shows **Usable (vendor)** and **Effective usable (−25%)** tiles, an
+    effective-usable column in the breakdown tables, an effective-usable line on the trend
+    charts, and headroom / projected-full / forecast against effective usable. Dashboard,
+    Fleet and the capacity explorer show utilisation of effective usable. An info tooltip
+    explains the reserve. The Excel export gains effective-usable and effective-util columns.
+  - One backend definition (`app/services/capacity_policy.py`), one frontend definition
+    (`frontend/src/utils/capacity.ts`).
 - **Datadog paging control panel** (#137). New **Settings → Datadog** tab holding the
   paging switch, a new **paging scope** and the severity overrides. The scope picks
   which vendors page in which data centre or cloud (vendor × DC/CSP matrix, with

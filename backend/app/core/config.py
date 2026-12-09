@@ -197,6 +197,18 @@ class Settings(BaseSettings):
     # array offline without making the fleet totals jump.
     fleet_freshness_hours: float = Field(default=24, alias="FLEET_FRESHNESS_HOURS")
 
+    # Capacity policy (app/services/capacity_policy.py). A share of every array's
+    # vendor-reported usable capacity is held back as operating overhead: with the
+    # default 25%, 1 PB usable counts as 750 TB "effective usable". Utilisation %,
+    # its colours and headroom / time-to-full are measured against effective usable;
+    # the vendor's usable figure is still reported alongside.
+    capacity_reserve_pct: int = Field(default=25, ge=0, le=90, alias="CAPACITY_RESERVE_PCT")
+    # Utilisation (of effective usable) at which an array shows amber / red in the
+    # UI and API. NOT the Teams/Datadog capacity alert thresholds
+    # (CAPACITY_ALERT_THRESHOLDS above), which are configured separately.
+    capacity_warn_pct: float = Field(default=65, alias="CAPACITY_WARN_PCT")
+    capacity_crit_pct: float = Field(default=75, alias="CAPACITY_CRIT_PCT")
+
     # Collector intervals (seconds)
     metrics_interval: int = Field(default=300, alias="METRICS_INTERVAL")
     volumes_interval: int = Field(default=1800, alias="VOLUMES_INTERVAL")

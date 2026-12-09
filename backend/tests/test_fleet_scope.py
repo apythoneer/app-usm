@@ -174,6 +174,10 @@ def test_fleet_summary():
     assert abs(out["total_capacity_tb"] - 352) < 1e-6, out["total_capacity_tb"]
     assert abs(out["total_used_tb"] - 174) < 1e-6
     assert abs(out["utilization_pct"] - 174 / 352 * 100) < 1e-6      # weighted, not mean of %
+    # capacity policy: 25% reserve -> effective usable 264, utilisation against it
+    assert out["capacity_reserve_pct"] == 25
+    assert abs(out["effective_usable_tb"] - 352 * 0.75) < 1e-6
+    assert abs(out["effective_utilization_pct"] - 174 / (352 * 0.75) * 100) < 1e-6
     # latency ignores the array that stores 0 for "not reported"
     assert abs(out["avg_read_latency_us"] - (691 + 500) / 2) < 1e-6
     assert out["avg_write_latency_us"] is None                          # nobody reported
