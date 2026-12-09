@@ -30,7 +30,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
-- **Postgres: TRY_CONVERT / TRY_PARSE no longer become strict casts.** The T-SQL → Postgres
+- **Postgres: TRY_CONVERT / TRY_PARSE no longer become strict casts** (#143). The T-SQL → Postgres
   translator guarded TRY_CAST (NULL for an unparseable value) but not its siblings: sqlglot
   turned `TRY_CONVERT(type, x)` into a plain CAST, so one odd value failed the whole query
   (logged as `sqlglot: TRY_CAST is unsupported`), and `TRY_PARSE(x AS type)` reached Postgres
