@@ -7,6 +7,7 @@ import Hosts from '@/pages/Hosts'
 import Alerts from '@/pages/Alerts'
 import Analytics from '@/pages/Analytics'
 import Capacity from '@/pages/Capacity'
+import BackupOps from '@/pages/BackupOps'
 import Settings from '@/pages/Settings'
 // Logs page is now a tab inside Settings — /logs redirects to /settings
 import NotFound from '@/pages/NotFound'
@@ -26,6 +27,7 @@ export default function App() {
           <Route path="alerts" element={<Alerts />} />
           <Route path="analytics" element={<Analytics />} />
           <Route path="capacity" element={<Capacity />} />
+          <Route path="backup" element={<BackupOps />} />
           <Route path="chat" element={<ChatPanel />} />
           <Route path="settings" element={<Settings />} />
           <Route path="logs" element={<Navigate to="/settings" replace />} />
