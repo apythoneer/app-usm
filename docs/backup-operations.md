@@ -1,6 +1,6 @@
 # Backup Operations on ORBITS — build log, findings & runbook
 
-_Last updated 2026-11-02._
+_Last updated 2026-12-10._
 
 The single entry point for the **Backup Operations** capability: the Commvault →
 `stormart` pipeline and the on-network view that reads it. Start here, then drill
@@ -23,6 +23,20 @@ namespace `storage-mgt-tools-na`:
 
 Both are live in prod as of 2026-11-02. The pipeline runs hourly 07:00–15:00
 Mountain; the view queries `stormart` live.
+
+**2026-12-10: the view moved into ORBITS.** ORBITS now runs on the same Postgres
+(`stormart01p`), so the page is rebuilt inside the app at **`/backup`** (sidebar group
+**Backup**), backed by read-only ORBITS APIs:
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/v1/backup/jobs?window=1\|7\|30\|90&client=&status=a,b&limit=` | KPIs, `by_status`, `by_workload` (top 10), hourly/daily dedupe trend, newest rows (≤ 500). Sizes are **bytes** (`data_bytes`, `written_bytes`). |
+| `GET /api/v1/backup/status` | Last pipeline run (`stormart.cvlt_job_runs`, error = last traceback line), last successful run, newest loaded row. |
+
+Both use the ORBITS DB login, issue SELECTs only (native Postgres) and cache each query
+for 2 min: `cvlt_backupjobsummary` has no `start_time` index, so a 30-day aggregate scans
+~600k rows (~3 s). The standalone `backup-ops` service still runs; retire it (teardown
+below) once the ORBITS page is confirmed in prod.
 
 ---
 
@@ -147,7 +161,7 @@ the PVC is the living source of truth. A stale seed fails hard (401 on report �
 | 4 | Confirm 7am–3pm **Mountain** / hourly cadence. | ✅ Mountain confirmed (presence card). |
 | 5 | Commvault access/refresh token TTLs + refresh-token expiry on idle? | ◻ Open — affects the renewal loop over quiet periods. |
 | 6 | Egress plan/timeline for PJ's internal health/logging APIs (so ORBITS can consume them)? | ◻ Open. |
-| 7 | How should ORBITS read backup data — DB view, our read-only API, or PJ's APIs post-egress? | ◻ Open — drives the next build. |
+| 7 | How should ORBITS read backup data — DB view, our read-only API, or PJ's APIs post-egress? | ✅ ORBITS reads the tables directly through its own read-only API (`/api/v1/backup/*`, 2026-12-10). |
 | 8 | A read-only DB user/role on `stormart` (vs reusing the pipeline's read-write cred)? | ◻ Open. |
 | 9 | Canonical client field (`client` vs `client_name`) + full `job_status` value set + meaning of `Committed`/`Partial Success`? | ◻ Open — `client_name` cardinality suggests it's not the UI client. |
 
@@ -171,3 +185,4 @@ the PVC is the living source of truth. A stale seed fails hard (401 on report �
 | #100 | Deploy verify fix (`kubectl exec -i` — the no-op check) |
 | #135 | PJ's v2 script: Datadog failure events only for jobs started in the last 24 h |
 | #136 | PJ's v3 script: resolution events `alert_type: success` + `check:` tag |
+| #145 | Backup Operations moved into ORBITS (`/backup` + `/api/v1/backup/*`); sidebar grouped Storage / Backup |
