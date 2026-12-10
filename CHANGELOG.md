@@ -148,7 +148,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Changed
-- **Sidebar grouped by domain.** The storage pages (Dashboard, Fleet, Volumes, Hosts, Alerts,
+- **Sidebar grouped by domain** (#145). The storage pages (Dashboard, Fleet, Volumes, Hosts, Alerts,
   Analytics, Capacity) sit under **Storage**, Backup Operations under **Backup**; Storage AI
   and Settings stand apart at the bottom.
 - **Capacity: the 25% reserve is visible, and effective capacity has its own view** (#142).
@@ -225,7 +225,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
-- **Backup Operations is part of ORBITS** (`/backup`). The standalone backup-ops view moves
+- **Backup Operations is part of ORBITS** (`/backup`, #145). The standalone backup-ops view moves
   into the app: KPIs (jobs, success rate, failures, data protected / written, clients), a
   job-status breakdown, jobs by workload, the average dedupe-savings trend and a sortable
   table of the newest jobs, with window (24 h / 7 / 30 / 90 days), client and status filters.
