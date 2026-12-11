@@ -10,6 +10,9 @@ export):
     750 TB **effective usable**. The vendor figure is still reported unchanged.
   * Effective utilisation = used / effective usable. It can exceed 100% (the
     array is eating into the reserve) — reported as is, never clamped.
+  * End-of-life arrays (services/array_lifecycle) add only their used capacity
+    to fleet totals, with no reserve taken off it. Callers pass that part as
+    `exempt`: effective usable = (usable - exempt) * (1 - reserve) + exempt.
   * Levels — effective utilisation >= CAPACITY_WARN_PCT (65) is "warning",
     >= CAPACITY_CRIT_PCT (75) is "critical". The frontend mirrors these in
     frontend/src/utils/capacity.ts.
@@ -46,18 +49,22 @@ def crit_pct() -> float:
     return float(get_settings().capacity_crit_pct)
 
 
-def effective_usable(usable: Optional[float]) -> Optional[float]:
-    """Vendor usable -> effective usable, in the same unit (bytes, TiB…)."""
+def effective_usable(usable: Optional[float], exempt: float = 0.0) -> Optional[float]:
+    """Vendor usable -> effective usable, in the same unit (bytes, TiB…).
+    `exempt` is the part of `usable` that is end-of-life arrays' used capacity:
+    it counts in full (no reserve on capacity that will never take new data)."""
     if usable is None:
         return None
-    return float(usable) * reserve_factor()
+    exempt = min(max(float(exempt or 0.0), 0.0), float(usable))
+    return (float(usable) - exempt) * reserve_factor() + exempt
 
 
-def effective_util_pct(used: Optional[float], usable: Optional[float]) -> Optional[float]:
+def effective_util_pct(used: Optional[float], usable: Optional[float],
+                       exempt: float = 0.0) -> Optional[float]:
     """used / effective usable * 100 (may exceed 100). None without a usable figure."""
     if used is None or usable is None:
         return None
-    eff = effective_usable(usable)
+    eff = effective_usable(usable, exempt)
     if not eff or eff <= 0:
         return None
     return float(used) / eff * 100.0
@@ -101,14 +108,14 @@ def round_or_none(v: Optional[float], nd: int = 2) -> Optional[float]:
 
 
 def effective_projection(used: float, usable: float, slope_per_day: float,
-                         stable_slope: float) -> dict:
+                         stable_slope: float, exempt: float = 0.0) -> dict:
     """Headroom and time-to-full against EFFECTIVE usable.
 
     `used`, `usable` and `slope_per_day` share one unit (TiB, TiB/day). Already at
     or past effective usable -> 0 days (full today), whatever the trend; growing
     faster than `stable_slope` -> headroom / slope days; otherwise not filling.
     """
-    eff = effective_usable(usable) or 0.0
+    eff = effective_usable(usable, exempt) or 0.0
     headroom = eff - used
     days: Optional[int] = None
     if eff > 0 and headroom <= 0:

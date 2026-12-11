@@ -848,7 +848,8 @@ export default function Dashboard() {
         <StatCard icon={Database} label="Total Capacity"
           value={formatTB(fleet?.total_capacity_tb)}
           sub={fleet?.effective_usable_tb != null
-            ? `${formatTB(fleet.effective_usable_tb)} effective (−${fleet.capacity_reserve_pct ?? 25}%) →`
+            ? `${formatTB(fleet.effective_usable_tb)} effective (−${fleet.capacity_reserve_pct ?? 25}%)`
+              + (fleet.eol_arrays ? ` · ${fleet.eol_arrays} end-of-life at used only` : '') + ' →'
             : 'capacity →'}
           onClick={() => navigate('/capacity')} />
         <StatCard icon={HardDrive} label="Used"

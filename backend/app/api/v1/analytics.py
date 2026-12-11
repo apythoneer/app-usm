@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from app.db.session import get_db_cursor, is_postgres, pg_online_index_ready, rows_to_dicts, savepoint
 from app.core.config import get_settings
 from app.services.capacity_projection import compute_daily_trend, forecast_capacity
-from app.services import capacity_policy, fleet_scope
+from app.services import array_lifecycle, capacity_policy, fleet_scope
 from app.core.timefmt import iso_utc
 
 
@@ -330,8 +330,11 @@ def _fetch_capacity_history(days: int) -> dict:
                 WHERE mc.array_name NOT IN (
                     SELECT array_name FROM {SCHEMA}.managed_arrays WITH (NOLOCK) WHERE enabled=0)"""
         )
+        scope = fleet_scope.load_scope()
+        # eol: end-of-life reason (services/array_lifecycle); such an array's points
+        # below carry total_tb = used_tb, so every client-side sum counts used only
         arrays = [
-            {"array_name": r[0], "vendor": r[1], "group": r[2], "model": r[3]}
+            {"array_name": r[0], "vendor": r[1], "group": r[2], "model": r[3], "eol": scope.eol(r[0])}
             for r in cursor.fetchall()
         ]
         # One daily point per array via a GROUP BY aggregate (AVG over the day —
@@ -354,13 +357,14 @@ def _fetch_capacity_history(days: int) -> dict:
         )
         daily = cursor.fetchall()
     bucket_days = _capacity_bucket_days(days)
+    eol = {a["array_name"] for a in arrays if a["eol"]}
     points = []
     for arr, day, used, total, pct in _bucket_daily(daily, bucket_days):
         points.append({
             "d": day,
             "a": arr,
             "used_tb": round((used or 0) / _TIB, 2),
-            "total_tb": round((total or 0) / _TIB, 2),
+            "total_tb": round(((used if arr in eol else total) or 0) / _TIB, 2),
             "used_pct": round(float(pct or 0), 2),
         })
     # Points stay compact (vendor usable); effective usable = total_tb less this %.
@@ -438,41 +442,44 @@ def _fetch_capacity_breakdown() -> dict:
             if scope.row_status(r.get("array_name"), r.get("collected_at")) == fleet_scope.REPORTING]
 
     def _blank() -> dict:
-        return {"arrays": 0, "usable_bytes": 0.0, "used_bytes": 0.0}
+        # usable_bytes = counted usable (end-of-life arrays: their used only);
+        # exempt_bytes = that EOL used part (no reserve taken off it)
+        return {"arrays": 0, "usable_bytes": 0.0, "used_bytes": 0.0, "exempt_bytes": 0.0,
+                "vendor_usable_bytes": 0.0, "eol_arrays": 0}
 
     by_vendor: dict = {}
     by_cloud: dict = {}
     pivot: dict = {}  # key = "vendor||cloud"
     fleet = _blank()
 
+    def _add(b: dict, vendor_total: float, used: float, eol: Optional[str]) -> None:
+        b["arrays"] += 1
+        b["vendor_usable_bytes"] += vendor_total
+        b["usable_bytes"] += array_lifecycle.counted_usable(vendor_total, used, eol)
+        b["used_bytes"] += used
+        if eol:
+            b["exempt_bytes"] += used
+            b["eol_arrays"] += 1
+
     for r in rows:
         vendor = (r.get("vendor") or "unknown").lower()
         cloud = r.get("cloud") or "Unassigned"
         total = float(r.get("capacity_total") or 0)
         used = float(r.get("capacity_used") or 0)
+        eol = scope.eol(r.get("array_name"))
 
         for bucket, key in ((by_vendor, vendor), (by_cloud, cloud)):
-            b = bucket.setdefault(key, _blank())
-            b["arrays"] += 1
-            b["usable_bytes"] += total
-            b["used_bytes"] += used
-
+            _add(bucket.setdefault(key, _blank()), total, used, eol)
         pk = f"{vendor}||{cloud}"
-        p = pivot.setdefault(pk, {"vendor": vendor, "cloud": cloud, **_blank()})
-        p["arrays"] += 1
-        p["usable_bytes"] += total
-        p["used_bytes"] += used
-
-        fleet["arrays"] += 1
-        fleet["usable_bytes"] += total
-        fleet["used_bytes"] += used
+        _add(pivot.setdefault(pk, {"vendor": vendor, "cloud": cloud, **_blank()}), total, used, eol)
+        _add(fleet, total, used, eol)
 
     def _finalize(b: dict) -> dict:
         usable = b["usable_bytes"]
         used = b["used_bytes"]
         free = max(usable - used, 0.0)
-        eff = capacity_policy.effective_usable(usable)
-        eff_pct = capacity_policy.effective_util_pct(used, usable)
+        eff = capacity_policy.effective_usable(usable, b["exempt_bytes"])
+        eff_pct = capacity_policy.effective_util_pct(used, usable, b["exempt_bytes"])
         return {
             "arrays": b["arrays"],
             "usable_tb": round(usable / _TIB, 2),
@@ -484,6 +491,10 @@ def _fetch_capacity_breakdown() -> dict:
             "effective_usable_tb": round(eff / _TIB, 2),
             "effective_free_tb": round(max(eff - used, 0.0) / _TIB, 2),
             "effective_utilization_pct": round(eff_pct, 1) if eff_pct is not None else 0.0,
+            # end-of-life arrays here count used only: how many, and the free space left out
+            "eol_arrays": b["eol_arrays"],
+            "eol_excluded_tb": round(max(b["vendor_usable_bytes"] - usable, 0.0) / _TIB, 2),
+            "eol_used_tb": round(b["exempt_bytes"] / _TIB, 2),
         }
 
     counts = scope.counts()
@@ -495,6 +506,8 @@ def _fetch_capacity_breakdown() -> dict:
             "never_collected_arrays": counts[fleet_scope.NEVER],
             "freshness_hours": settings.fleet_freshness_hours,
             "capacity_reserve_pct": capacity_policy.reserve_pct(),
+            "eol_array_names": sorted({r["array_name"] for r in rows if scope.eol(r.get("array_name"))},
+                                      key=str.lower),
         },
         "by_vendor": [
             {"vendor": k, **_finalize(v)}
@@ -1006,38 +1019,8 @@ async def get_top_volume_growers(
 
 # Keywords used to classify an array's cloud placement from its
 # group_label / site / technology inventory fields.
-_CSP_KEYWORDS = {
-    "Azure": ("azure", "cbs azure", "msft", "microsoft"),
-    "AWS":   ("aws", "amazon", "cbs aws", "ec2"),
-    "GCP":   ("gcp", "google"),
-    "OCI":   ("oci", "oracle cloud"),
-}
-_ONPREM_KEYWORDS = ("on-prem", "onprem", "on prem", "datacenter", "data center", "dc", "colo")
-
-
-def _classify_cloud(group: str, site: str, technology: str) -> tuple[str, str]:
-    """
-    Returns (cloud_type, csp) where:
-      cloud_type ∈ {"Cloud", "On-Prem", "Unknown"}
-      csp        ∈ {"Azure", "AWS", "GCP", "OCI", "On-Prem", "Unknown"}
-    Classification is keyword-based across group_label, site and technology.
-    """
-    blob = " ".join(str(x or "").lower() for x in (group, site, technology))
-
-    for csp, kws in _CSP_KEYWORDS.items():
-        if any(k in blob for k in kws):
-            return "Cloud", csp
-
-    if any(k in blob for k in _ONPREM_KEYWORDS):
-        return "On-Prem", "On-Prem"
-
-    # 'technology' column sometimes literally says Cloud / On-Prem / Hybrid
-    if "cloud" in blob:
-        return "Cloud", "Unknown"
-    if "hybrid" in blob:
-        return "Cloud", "Hybrid"
-
-    return "Unknown", "Unknown"
+# Cloud / on-prem classification lives in services/array_lifecycle (the EOL rule needs it).
+_classify_cloud = array_lifecycle.classify_cloud
 
 
 def _fetch_array_capacity_rows() -> List[dict]:
@@ -1084,6 +1067,9 @@ def _fetch_array_capacity_rows() -> List[dict]:
         cloud_type, csp = _classify_cloud(
             r.get("group_label"), r.get("site"), r.get("technology")
         )
+        eol = scope.eol(r.get("array_name"))
+        st = scope.get(r.get("array_name"))
+        counted = array_lifecycle.counted_usable(total, used, eol)
         out.append({
             "array_name": r.get("array_name"),
             "vendor": (r.get("vendor") or "unknown").lower(),
@@ -1102,15 +1088,40 @@ def _fetch_array_capacity_rows() -> List[dict]:
             "data_reduction": round(float(r["data_reduction"]), 2) if r.get("data_reduction") is not None else None,
             "data_status": scope.row_status(r.get("array_name"), r.get("collected_at")),
             "collected_at": iso_utc(r.get("collected_at")) or "",
+            # end-of-life rule (services/array_lifecycle): what the array adds to totals
+            "eol": eol,
+            "lifecycle": array_lifecycle.LABELS.get(eol, "Active"),
+            "eosl_date": (st.eosl_date if st else None) or "",
+            "counted_usable_tb": round(counted / _TIB, 2),
+            "exempt_tb": round(used / _TIB, 2) if eol else 0.0,
         })
     return out
 
 
 def _add_effective(a: dict) -> None:
-    """Capacity-policy columns for an export summary row (TiB in, TiB out)."""
-    a["effective_usable_tb"] = round(capacity_policy.effective_usable(a["usable_tb"]), 2)
-    pct = capacity_policy.effective_util_pct(a["used_tb"], a["usable_tb"])
+    """Capacity-policy columns for an export summary row (TiB in, TiB out).
+    usable_tb is counted usable; exempt_tb is end-of-life arrays' used (no reserve)."""
+    a["effective_usable_tb"] = round(capacity_policy.effective_usable(a["usable_tb"], a.get("exempt_tb", 0.0)), 2)
+    pct = capacity_policy.effective_util_pct(a["used_tb"], a["usable_tb"], a.get("exempt_tb", 0.0))
     a["effective_utilization_pct"] = round(pct, 1) if pct is not None else 0.0
+
+
+def _blank_summary() -> dict:
+    return {"arrays": 0, "eol_arrays": 0, "usable_tb": 0.0, "used_tb": 0.0, "free_tb": 0.0,
+            "exempt_tb": 0.0, "eol_excluded_tb": 0.0}
+
+
+def _add_summary(a: dict, r: dict) -> None:
+    """Add one per-array export row to a summary: counted usable (end-of-life
+    arrays: used only), so free and utilisation follow the EOL rule."""
+    a["arrays"] += 1
+    a["usable_tb"] += r["counted_usable_tb"]
+    a["used_tb"] += r["used_tb"]
+    a["free_tb"] += max(r["counted_usable_tb"] - r["used_tb"], 0.0)
+    if r.get("eol"):
+        a["eol_arrays"] += 1
+        a["exempt_tb"] += r["exempt_tb"]
+        a["eol_excluded_tb"] += max(r["usable_tb"] - r["counted_usable_tb"], 0.0)
 
 
 def _summarize(rows: List[dict], key: str) -> List[dict]:
@@ -1121,15 +1132,13 @@ def _summarize(rows: List[dict], key: str) -> List[dict]:
         if r.get("data_status") != fleet_scope.REPORTING:
             continue
         k = r.get(key) or "Unknown"
-        a = agg.setdefault(k, {key: k, "arrays": 0, "usable_tb": 0.0, "used_tb": 0.0, "free_tb": 0.0})
-        a["arrays"] += 1
-        a["usable_tb"] += r["usable_tb"]
-        a["used_tb"] += r["used_tb"]
-        a["free_tb"] += r["free_tb"]
+        a = agg.setdefault(k, {key: k, **_blank_summary()})
+        _add_summary(a, r)
     for a in agg.values():
         a["usable_tb"] = round(a["usable_tb"], 2)
         a["used_tb"] = round(a["used_tb"], 2)
         a["free_tb"] = round(a["free_tb"], 2)
+        a["eol_excluded_tb"] = round(a["eol_excluded_tb"], 2)
         a["utilization_pct"] = round((a["used_tb"] / a["usable_tb"] * 100), 1) if a["usable_tb"] > 0 else 0.0
         _add_effective(a)
     return sorted(agg.values(), key=lambda x: -x["usable_tb"])
@@ -1143,6 +1152,12 @@ def _build_capacity_workbook() -> bytes:
 
     rows = _fetch_array_capacity_rows()
     _EFF_LABEL = f"Effective usable (TiB, -{capacity_policy.reserve_pct():g}%)"
+    eol_rows = [r for r in rows if r.get("eol") and r.get("data_status") == fleet_scope.REPORTING]
+    _EOL_NOTE = (
+        "End-of-life arrays (on-prem past EOSL, or marked Phasing out) count only their used "
+        "capacity in totals: " + (f"{len(eol_rows)} array(s), "
+        f"{sum(r['usable_tb'] - r['counted_usable_tb'] for r in eol_rows):,.2f} TiB of free space left out."
+        if eol_rows else "none right now."))
 
     header_fill = PatternFill("solid", fgColor="1F2937")
     header_font = Font(color="FFFFFF", bold=True)
@@ -1166,6 +1181,9 @@ def _build_capacity_workbook() -> bytes:
         for ci, (_f, _l, w) in enumerate(columns, start=1):
             ws.column_dimensions[get_column_letter(ci)].width = w
         ws.freeze_panes = "A4"
+        # Excel filter / sort dropdowns on the header row
+        ws.auto_filter.ref = f"A3:{get_column_letter(len(columns))}{max(3 + len(data), 4)}"
+        ws.cell(row=2, column=1, value=_EOL_NOTE).font = Font(italic=True, color="6B7280")
 
     # Sheet 1: per-array detail
     ws1 = wb.active
@@ -1179,7 +1197,10 @@ def _build_capacity_workbook() -> bytes:
         ("site", "Site", 18),
         ("model", "Model", 18),
         ("status", "Status", 12),
-        ("usable_tb", "Usable (TiB)", 13),
+        ("lifecycle", "Lifecycle", 20),
+        ("eosl_date", "EOSL date", 12),
+        ("usable_tb", "Usable (TiB, vendor)", 18),
+        ("counted_usable_tb", "Counted usable (TiB)", 19),
         ("used_tb", "Used (TiB)", 12),
         ("free_tb", "Free (TiB)", 12),
         ("utilization_pct", "Util % (vendor)", 14),
@@ -1193,10 +1214,12 @@ def _build_capacity_workbook() -> bytes:
 
     summary_cols_base = [
         ("arrays", "Arrays", 10),
-        ("usable_tb", "Usable (TiB)", 13),
+        ("eol_arrays", "End-of-life arrays", 17),
+        ("usable_tb", "Usable counted (TiB)", 19),
         ("used_tb", "Used (TiB)", 12),
         ("free_tb", "Free (TiB)", 12),
-        ("utilization_pct", "Util % (vendor)", 14),
+        ("eol_excluded_tb", "EOL free left out (TiB)", 21),
+        ("utilization_pct", "Util % (counted)", 15),
         ("effective_usable_tb", _EFF_LABEL, 20),
         ("effective_utilization_pct", "Util % (effective)", 16),
     ]
@@ -1239,18 +1262,13 @@ def _build_capacity_workbook() -> bytes:
         if r.get("data_status") != fleet_scope.REPORTING:
             continue
         k = (r["vendor"], r["csp"])
-        a = pivot_rows.setdefault(k, {
-            "vendor": r["vendor"], "csp": r["csp"],
-            "arrays": 0, "usable_tb": 0.0, "used_tb": 0.0, "free_tb": 0.0,
-        })
-        a["arrays"] += 1
-        a["usable_tb"] += r["usable_tb"]
-        a["used_tb"] += r["used_tb"]
-        a["free_tb"] += r["free_tb"]
+        a = pivot_rows.setdefault(k, {"vendor": r["vendor"], "csp": r["csp"], **_blank_summary()})
+        _add_summary(a, r)
     for a in pivot_rows.values():
         a["usable_tb"] = round(a["usable_tb"], 2)
         a["used_tb"] = round(a["used_tb"], 2)
         a["free_tb"] = round(a["free_tb"], 2)
+        a["eol_excluded_tb"] = round(a["eol_excluded_tb"], 2)
         a["utilization_pct"] = round((a["used_tb"] / a["usable_tb"] * 100), 1) if a["usable_tb"] > 0 else 0.0
         _add_effective(a)
     _write_sheet(
@@ -1361,6 +1379,8 @@ def _fetch_fleet_overview() -> List[dict]:
             if status not in fleet_scope.MEMBER_STATES:
                 continue
             g = r.get("group_label")
+            eol = scope.eol(r.get("array_name"))
+            total, used = r.get("capacity_total"), r.get("capacity_used")
             out.append({
                 "name": r.get("array_name"),
                 "status": status,
@@ -1375,9 +1395,15 @@ def _fetch_fleet_overview() -> List[dict]:
                 "cap_total": int(r["capacity_total"]) if r.get("capacity_total") is not None else 0,
                 "cap_used": int(r["capacity_used"]) if r.get("capacity_used") is not None else 0,
                 "used_pct": round(float(r["capacity_used_pct"]), 1) if r.get("capacity_used_pct") is not None else None,
-                # capacity policy: usable less the reserve (bytes) and used / that
-                "cap_effective": int(capacity_policy.effective_usable(r["capacity_total"]))
-                if r.get("capacity_total") is not None else 0,
+                # what this array adds to capacity totals: end-of-life arrays
+                # (services/array_lifecycle) add their used capacity only
+                "eol": eol,
+                "eosl_date": (scope.get(r.get("array_name")).eosl_date
+                              if scope.get(r.get("array_name")) else None),
+                "cap_counted": int(array_lifecycle.counted_usable(total, used, eol)) if total is not None else 0,
+                # capacity policy: counted usable less the reserve (bytes; EOL = used, no reserve)
+                "cap_effective": (int(used or 0) if eol else int(capacity_policy.effective_usable(total)))
+                if total is not None else 0,
                 "effective_util_pct": _round1(capacity_policy.array_effective_util_pct(
                     r.get("capacity_used"), r.get("capacity_total"), r.get("capacity_used_pct"))),
                 "dr": round(float(r["data_reduction"]), 2) if r.get("data_reduction") is not None else None,

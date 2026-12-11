@@ -5,7 +5,7 @@ import { arraysApi } from '@/api/arrays'
 import type { FleetArray } from '@/api/types'
 import { fmtDateTime } from '@/utils/time'
 import { formatBytes } from '@/utils/formatters'
-import { capacityHex, effectiveUtilPct, useCapacityPolicy } from '@/utils/capacity'
+import { capacityHex, effectiveUtilPct, useCapacityPolicy, EOL_HELP, EOL_LABELS } from '@/utils/capacity'
 
 const CSPS = ['AWS', 'Azure', 'GCP', 'On-Prem'] as const
 // Validated dark categorical hues (data-viz reference palette, dark surface).
@@ -19,8 +19,12 @@ const fmtCap = (b: number) => formatBytes(b)
 // Only arrays reported within the freshness window count toward capacity; stale
 // rows keep their last-known size for display, never-collected rows have none.
 const counts = (a: FleetArray) => !a.status || a.status === 'reporting'
-const capOf = (a: FleetArray) => (counts(a) ? a.cap_total : 0)
+// What an array adds to capacity totals: end-of-life arrays (on-prem past EOSL or
+// "Phasing out") add only their used capacity (backend services/array_lifecycle).
+const capOf = (a: FleetArray) => (counts(a) ? (a.cap_counted ?? a.cap_total) : 0)
 const usedOf = (a: FleetArray) => (counts(a) ? a.cap_used : 0)
+// end-of-life arrays' used capacity: counted in full, no reserve taken off it
+const exemptOf = (a: FleetArray) => (counts(a) && a.eol ? a.cap_used : 0)
 const fmtNum = (n: number) => (n >= 1000 ? n.toLocaleString() : String(n))
 // Utilisation colour (thresholds: utils/capacity.ts) — pass the EFFECTIVE %.
 const usedColor = (p: number) => capacityHex(p)
@@ -32,7 +36,7 @@ function tint(hex: string, a: number): string {
 
 // ---- squarified treemap (Bruls/Huizing/van Wijk) ----
 type Cell = { node: DCNode; x: number; y: number; w: number; h: number }
-type DCNode = { dc: string; csp: string; value: number; used: number; n: number }
+type DCNode = { dc: string; csp: string; value: number; used: number; exempt: number; n: number }
 function squarify(nodes: DCNode[], W: number, H: number): Cell[] {
   const list = nodes.slice().sort((a, b) => b.value - a.value)
   const total = list.reduce((s, n) => s + n.value, 0)
@@ -84,7 +88,7 @@ export default function Fleet() {
   // Utilisation is measured against effective usable (usable less the reserve).
   const policy = useCapacityPolicy()
   const reserve = data?.capacity_reserve_pct ?? policy.capacity_reserve_pct
-  const effPct = (used: number, cap: number) => effectiveUtilPct(used, cap, reserve) ?? 0
+  const effPct = (used: number, cap: number, exempt = 0) => effectiveUtilPct(used, cap, reserve, exempt) ?? 0
 
   const [csp, setCsp] = useState<Set<string>>(new Set())
   const [dc, setDc] = useState<Set<string>>(new Set())
@@ -115,6 +119,8 @@ export default function Fleet() {
   const k = useMemo(() => {
     const cap = filtered.reduce((s, a) => s + capOf(a), 0)
     const used = filtered.reduce((s, a) => s + usedOf(a), 0)
+    // effective usable per array from the API (EOL: = used, no reserve)
+    const eff = filtered.reduce((s, a) => s + (counts(a) ? (a.cap_effective ?? a.cap_total * (1 - reserve / 100)) : 0), 0)
     // Data reduction weighted by used capacity (= total logical / total physical),
     // over reporting arrays that report a ratio — not a plain mean of ratios.
     const drRows = filtered.filter((a) => counts(a) && a.dr != null && a.dr > 0 && a.cap_used > 0)
@@ -122,7 +128,7 @@ export default function Fleet() {
     return {
       arrays: filtered.length,
       reporting: filtered.filter(counts).length,
-      cap, used, usedPct: cap ? (used / cap) * 100 : 0, effPct: effectiveUtilPct(used, cap, reserve) ?? 0,
+      cap, used, usedPct: cap ? (used / cap) * 100 : 0, effPct: eff > 0 ? (used / eff) * 100 : 0,
       dr: drW ? drRows.reduce((s, a) => s + (a.dr as number) * a.cap_used, 0) / drW : 0, drN: drRows.length,
       hosts: filtered.reduce((s, a) => s + a.hosts, 0),
       vols: filtered.reduce((s, a) => s + a.vols, 0),
@@ -147,8 +153,8 @@ export default function Fleet() {
   const cells = useMemo(() => {
     const byDC: Record<string, DCNode> = {}
     for (const a of filtered) {
-      const n = (byDC[a.dc] ??= { dc: a.dc, csp: a.csp, value: 0, used: 0, n: 0 })
-      n.value += capOf(a); n.used += usedOf(a); n.n++
+      const n = (byDC[a.dc] ??= { dc: a.dc, csp: a.csp, value: 0, used: 0, exempt: 0, n: 0 })
+      n.value += capOf(a); n.used += usedOf(a); n.exempt += exemptOf(a); n.n++
     }
     return squarify(Object.values(byDC).filter((n) => n.value > 0), treeW, treeH)
   }, [filtered, treeW])
@@ -239,8 +245,11 @@ export default function Fleet() {
   ]
 
   const BarChart = ({ dim, colored }: { dim: keyof FleetArray; colored?: boolean }) => {
-    const m: Record<string, { k: string; cap: number; used: number; n: number }> = {}
-    for (const a of filtered) { const key = String(a[dim]); const g = (m[key] ??= { k: key, cap: 0, used: 0, n: 0 }); g.cap += capOf(a); g.used += usedOf(a); g.n++ }
+    const m: Record<string, { k: string; cap: number; used: number; exempt: number; n: number }> = {}
+    for (const a of filtered) {
+      const key = String(a[dim]); const g = (m[key] ??= { k: key, cap: 0, used: 0, exempt: 0, n: 0 })
+      g.cap += capOf(a); g.used += usedOf(a); g.exempt += exemptOf(a); g.n++
+    }
     const rows = Object.values(m).sort((a, b) => b.cap - a.cap)
     const max = Math.max(...rows.map((r) => r.cap), 1)
     const selSet = dim === 'csp' ? csp : dim === 'vendor' ? vendor : tech
@@ -249,7 +258,7 @@ export default function Fleet() {
       <div className="flex flex-col gap-2.5 mt-2">
         {rows.map((r) => {
           const col = colored ? CSP_COLOR[r.k] : '#3b82f6'
-          const pct = effPct(r.used, r.cap)
+          const pct = effPct(r.used, r.cap, r.exempt)
           const sel = selSet.has(r.k), dim2 = selSet.size > 0 && !sel
           return (
             <div key={r.k} className={`cursor-pointer ${dim2 ? 'opacity-40' : ''}`} onClick={() => toggle(selSet, setter, r.k)}
@@ -336,7 +345,7 @@ export default function Fleet() {
             const sel = dc.has(n.dc)
             return (
               <div key={n.dc} onClick={() => toggle(dc, setDc, n.dc)}
-                onMouseMove={(e) => setTip({ x: e.clientX, y: e.clientY, html: `<b>${n.dc}</b> (${n.csp})<br/>Usable ${fmtCap(n.value)}<br/>Used ${fmtCap(n.used)} (${pct.toFixed(0)}% of usable, ${effPct(n.used, n.value).toFixed(0)}% of effective)<br/>${n.n} arrays` })}
+                onMouseMove={(e) => setTip({ x: e.clientX, y: e.clientY, html: `<b>${n.dc}</b> (${n.csp})<br/>Usable ${fmtCap(n.value)}<br/>Used ${fmtCap(n.used)} (${pct.toFixed(0)}% of usable, ${effPct(n.used, n.value, n.exempt).toFixed(0)}% of effective)<br/>${n.n} arrays` })}
                 onMouseLeave={() => setTip(null)}
                 className="absolute rounded-md overflow-hidden cursor-pointer border-2 hover:brightness-110"
                 style={{ left: c.x, top: c.y, width: Math.max(0, c.w), height: Math.max(0, c.h),
@@ -401,6 +410,10 @@ export default function Fleet() {
                   <tr key={a.name} onClick={() => setDetail(a)} className="border-t border-gray-800 cursor-pointer hover:bg-gray-800/40">
                     <td className="px-2.5 py-1.5 font-medium text-white whitespace-nowrap">
                       {a.name}
+                      {a.eol && (
+                        <span className="ml-1.5 text-[10px] font-normal px-1.5 py-0.5 rounded border border-gray-600 text-gray-400"
+                          title={EOL_HELP}>EOL</span>
+                      )}
                     </td>
                     <td className="px-2.5 py-1.5"><span className="text-[10px] font-semibold px-1.5 py-0.5 rounded text-white" style={{ background: CSP_COLOR[a.csp] }}>{a.csp}</span></td>
                     <td className="px-2.5 py-1.5 text-gray-400 whitespace-nowrap">{a.dc}</td>
@@ -408,7 +421,9 @@ export default function Fleet() {
                     <td className="px-2.5 py-1.5 text-gray-500 text-xs">{a.tech}</td>
                     <td className="px-2.5 py-1.5 text-gray-500 text-xs whitespace-nowrap">{a.model || '—'}</td>
                     <td className="px-2.5 py-1.5 text-right tabular-nums text-gray-300 whitespace-nowrap">{fmtCap(a.cap_total)}</td>
-                    <td className="px-2.5 py-1.5 text-right tabular-nums text-gray-400 whitespace-nowrap">{fmtCap(a.cap_effective ?? a.cap_total * (1 - reserve / 100))}</td>
+                    <td className="px-2.5 py-1.5 text-right tabular-nums text-gray-400 whitespace-nowrap"
+                      title={a.eol ? 'End-of-life: counted in totals as its used capacity only' : undefined}>
+                      {fmtCap(a.cap_effective ?? a.cap_total * (1 - reserve / 100))}</td>
                     <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap"
                       title={`${(a.used_pct ?? 0).toFixed(1)}% of vendor usable`}>
                       <span className="inline-block w-16 h-1.5 rounded bg-gray-800 overflow-hidden align-middle mr-1.5">
@@ -453,8 +468,13 @@ export default function Fleet() {
                   ? `Stale — last collected ${fmtDateTime(detail.collected_at)}; not counted in capacity totals`
                   : detail.status === 'never' ? 'Never collected' : 'Reporting'],
                 ['Technology', `${detail.tech}${detail.category ? ' · ' + detail.category : ''}`],
+                ['Lifecycle', detail.eol
+                  ? `${EOL_LABELS[detail.eol] ?? 'End-of-life'}${detail.eosl_date ? ` (EOSL ${detail.eosl_date})` : ''}: totals count only its used capacity`
+                  : detail.eosl_date ? `Active (EOSL ${detail.eosl_date})` : 'Active'],
                 ['Usable capacity', fmtCap(detail.cap_total)],
-                [`Effective usable (−${reserve}%)`, fmtCap(detail.cap_effective ?? detail.cap_total * (1 - reserve / 100))],
+                detail.eol
+                  ? ['Counted in fleet totals', `${fmtCap(detail.cap_effective ?? detail.cap_used)} (used only, no reserve)`]
+                  : [`Effective usable (−${reserve}%)`, fmtCap(detail.cap_effective ?? detail.cap_total * (1 - reserve / 100))],
                 ['Used capacity', `${fmtCap(detail.cap_used)} (${(detail.effective_util_pct ?? 0).toFixed(1)}% of effective · ${(detail.used_pct ?? 0).toFixed(1)}% of usable)`],
                 ['Data reduction', detail.dr != null ? detail.dr.toFixed(2) + ':1' : '—'],
                 ['Hosts', String(detail.hosts)],

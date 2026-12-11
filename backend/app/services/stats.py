@@ -36,9 +36,11 @@ def calculate_daily_stats() -> bool:
         total_arrays = fs["total_arrays"]
         total_volumes = fs["total_volumes"]
         total_hosts = fs["total_hosts"]
-        total_cap_tb = fs["total_capacity_tb"] or 0.0
+        # vendor usable: the trend applies the end-of-life rule at read time
+        # (capacity_projection._eol_adjustment), so history stays one consistent series
+        total_cap_tb = fs["vendor_capacity_tb"] or 0.0
         total_used_tb = fs["total_used_tb"] or 0.0
-        avg_util_pct = fs["utilization_pct"] or 0.0
+        avg_util_pct = (total_used_tb / total_cap_tb * 100.0) if total_cap_tb > 0 else 0.0
         avg_dr = fs["avg_data_reduction"] or 1.0
 
         # Alert counts (active = unresolved and not suppressed, as on the

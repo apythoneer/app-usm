@@ -49,7 +49,7 @@ from typing import Dict, Iterable, List, Optional
 
 from app.collectors import health as health_mod
 from app.core.config import get_settings
-from app.services import capacity_policy
+from app.services import array_lifecycle, capacity_policy
 from app.db.session import get_db_cursor, rows_to_dicts
 
 logger = logging.getLogger("usm.fleet_scope")
@@ -76,6 +76,8 @@ class ArrayState:
     age_s: Optional[float] = None   # seconds since collected_at
     duplicate_of: Optional[str] = None
     cluster_size: int = 1           # identities registered for this array's cluster
+    eol: Optional[str] = None       # array_lifecycle.EOSL / PHASE_OUT: totals count used only
+    eosl_date: Optional[str] = None
 
     @property
     def status(self) -> str:
@@ -132,6 +134,16 @@ class FleetScope:
 
     def is_member(self, name: str) -> bool:
         return self.status(name) in MEMBER_STATES
+
+    def eol(self, name: str) -> Optional[str]:
+        """End-of-life reason (array_lifecycle.EOSL / PHASE_OUT) or None."""
+        st = self.states.get(name)
+        return st.eol if st else None
+
+    def eol_names(self, *statuses: str) -> List[str]:
+        """End-of-life arrays, optionally only those in the given statuses."""
+        return sorted((n for n, s in self.states.items()
+                       if s.eol and (not statuses or s.status in statuses)), key=str.lower)
 
     def counts(self) -> dict:
         out = {k: 0 for k in (REPORTING, STALE, NEVER, DUPLICATE, DISABLED)}
@@ -203,12 +215,19 @@ def _mark_duplicates(states: Dict[str, ArrayState], keys_by_name: Dict[str, List
 
 def _load() -> FleetScope:
     states: Dict[str, ArrayState] = {}
+    cols = ("SELECT array_name, vendor, group_label, model, array_serial, enabled, "
+            "site, technology, eosl_date{} FROM " + f"{SCHEMA}.managed_arrays WITH (NOLOCK)")
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(cols.format(", phase_out"))
+            managed = rows_to_dicts(cursor, cursor.fetchall())
+    except Exception as e:  # phase_out not migrated yet (collector runs migrations): EOSL rule only
+        logger.warning(f"managed_arrays.phase_out unreadable, EOSL-only EOL rule: {type(e).__name__}")
+        with get_db_cursor() as cursor:
+            cursor.execute(cols.format(""))
+            managed = rows_to_dicts(cursor, cursor.fetchall())
     with get_db_cursor() as cursor:
-        cursor.execute(
-            f"SELECT array_name, vendor, group_label, model, array_serial, enabled "
-            f"FROM {SCHEMA}.managed_arrays WITH (NOLOCK)"
-        )
-        for r in rows_to_dicts(cursor, cursor.fetchall()):
+        for r in managed:
             name = r.get("array_name")
             if not name:
                 continue
@@ -217,6 +236,9 @@ def _load() -> FleetScope:
                 name=name, vendor=r.get("vendor"), group=r.get("group_label"),
                 model=r.get("model"), serial=r.get("array_serial"), managed=True,
                 enabled=True if en is None else bool(en),
+                eol=array_lifecycle.eol_reason(r.get("group_label"), r.get("site"), r.get("technology"),
+                                               r.get("eosl_date"), r.get("phase_out")),
+                eosl_date=None if r.get("eosl_date") is None else str(r.get("eosl_date"))[:10],
             )
 
         cursor.execute(f"SELECT array_name, vendor, collected_at FROM {SCHEMA}.metrics_current WITH (NOLOCK)")
@@ -299,12 +321,23 @@ def _avg_nonzero(values: Iterable) -> Optional[float]:
     return sum(vals) / len(vals) if vals else None
 
 
-def capacity_totals(rows: Iterable[dict]) -> dict:
+def capacity_totals(rows: Iterable[dict], scope: Optional["FleetScope"] = None) -> dict:
     """Capacity-weighted totals over metrics_current rows (bytes in, TiB out).
-    Utilisation is SUM(used)/SUM(usable) — never an average of per-array %."""
+    Utilisation is SUM(used)/SUM(usable) — never an average of per-array %.
+    With a scope, end-of-life arrays add only their used capacity (array_lifecycle)."""
     rows = list(rows)
-    total = sum(_f(r.get("capacity_total")) or 0.0 for r in rows)
-    used = sum(_f(r.get("capacity_used")) or 0.0 for r in rows)
+    vendor_total = total = used = exempt = eol_free = 0.0
+    eol_n = 0
+    for r in rows:
+        t, u = _f(r.get("capacity_total")) or 0.0, _f(r.get("capacity_used")) or 0.0
+        reason = scope.eol(r.get("array_name")) if scope else None
+        vendor_total += t
+        used += u
+        total += array_lifecycle.counted_usable(t, u, reason)
+        if reason:
+            eol_n += 1
+            exempt += u
+            eol_free += max(t - u, 0.0)
     # Data reduction weighted by used capacity: sum(logical) / sum(physical).
     dr_pairs = [(_f(r.get("data_reduction")), _f(r.get("capacity_used")) or 0.0) for r in rows]
     dr_pairs = [(d, u) for d, u in dr_pairs if d is not None and d > 0 and u > 0]
@@ -315,8 +348,13 @@ def capacity_totals(rows: Iterable[dict]) -> dict:
         "total_used_tb": used / TIB,
         "utilization_pct": (used / total * 100.0) if total > 0 else None,
         # capacity policy: usable less the operating reserve, and used / that
-        "effective_usable_tb": capacity_policy.effective_usable(total) / TIB,
-        "effective_utilization_pct": capacity_policy.effective_util_pct(used, total),
+        "effective_usable_tb": capacity_policy.effective_usable(total, exempt) / TIB,
+        "effective_utilization_pct": capacity_policy.effective_util_pct(used, total, exempt),
+        # end-of-life arrays: vendor usable before the rule, and the free space it removed
+        "vendor_capacity_tb": vendor_total / TIB,
+        "eol_arrays": eol_n,
+        "eol_used_tb": exempt / TIB,
+        "eol_excluded_tb": eol_free / TIB,
         "avg_data_reduction": (sum(d * u for d, u in dr_pairs) / dr_w) if dr_w > 0 else None,
     }
 
@@ -341,7 +379,7 @@ def fleet_summary(scope: Optional[FleetScope] = None) -> dict:
 
     excluded = scope.excluded
     reporting = [r for r in mc if scope.status(r.get("array_name")) == REPORTING]
-    cap = capacity_totals(reporting)
+    cap = capacity_totals(reporting, scope)
 
     sev = {"critical": 0, "warning": 0, "info": 0}
     for name, severity, n in alerts:
@@ -374,6 +412,12 @@ def fleet_summary(scope: Optional[FleetScope] = None) -> dict:
         "effective_usable_tb": cap["effective_usable_tb"],
         "effective_utilization_pct": cap["effective_utilization_pct"],
         "capacity_reserve_pct": capacity_policy.reserve_pct(),
+        # end-of-life arrays (array_lifecycle) count used only in the totals above
+        "vendor_capacity_tb": cap["vendor_capacity_tb"],
+        "eol_arrays": cap["eol_arrays"],
+        "eol_used_tb": cap["eol_used_tb"],
+        "eol_excluded_tb": cap["eol_excluded_tb"],
+        "eol_array_names": scope.eol_names(REPORTING),
         "avg_data_reduction": cap["avg_data_reduction"],
         # performance (reporting arrays; zeros = "not reported", ignored)
         "total_iops": int(total_iops),

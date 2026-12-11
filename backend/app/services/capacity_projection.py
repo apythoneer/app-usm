@@ -6,6 +6,7 @@ AND the capacity alerting service (app/services/capacity_alerts.py) compute
 the exact same projection — one source of truth for "trend" / "days_to_full".
 """
 
+import logging
 from datetime import datetime, timedelta
 from typing import List, Optional
 
@@ -13,6 +14,7 @@ from app.db.session import get_db_cursor, rows_to_dicts
 from app.core.config import get_settings
 from app.services import capacity_policy
 
+logger = logging.getLogger("usm.capacity_projection")
 settings = get_settings()
 SCHEMA = settings.db_schema
 
@@ -40,6 +42,38 @@ def linreg_slope(ys: List[float]) -> float:
         num += (i - x_mean) * (y - y_mean)
         den += (i - x_mean) * (i - x_mean)
     return num / den if den else 0.0
+
+
+def _eol_adjustment(days: int) -> dict:
+    """Per day ('YYYY-MM-DD'): (free TiB, used TiB) of today's end-of-life arrays
+    (services/array_lifecycle). daily_stats stores vendor usable; the trend takes
+    these arrays' free space out of every day at read time, so the whole history
+    follows the rule and the chart has no step on the day an array is marked."""
+    from app.services import fleet_scope
+    try:
+        names = fleet_scope.load_scope().eol_names(fleet_scope.REPORTING)
+        if not names:
+            return {}
+        ph = ",".join("?" * len(names))
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                f"""SELECT CONVERT(varchar(10), CAST(collected_at AS DATE), 23) AS day, array_name,
+                           AVG(CAST(capacity_total AS FLOAT)) AS total, AVG(CAST(capacity_used AS FLOAT)) AS used
+                    FROM {SCHEMA}.metrics_history WITH (NOLOCK)
+                    WHERE array_name IN ({ph}) AND collected_at >= DATEADD(DAY, -?, GETDATE())
+                      AND capacity_total > 0
+                    GROUP BY CAST(collected_at AS DATE), array_name""",
+                (*names, int(days) + 1))
+            rows = cursor.fetchall()
+    except Exception as e:  # the trend must not fail over this; it shows vendor usable then
+        logger.warning(f"EOL trend adjustment skipped: {type(e).__name__}: {e}")
+        return {}
+    out: dict = {}
+    for day, _name, total, used in rows:
+        free, u = out.get(str(day), (0.0, 0.0))
+        out[str(day)] = (free + max(float(total or 0) - float(used or 0), 0.0) / _TIB,
+                         u + float(used or 0) / _TIB)
+    return out
 
 
 def compute_daily_trend(days: int) -> dict:
@@ -85,11 +119,21 @@ def compute_daily_trend(days: int) -> dict:
             "avg_data_reduction": round(float(r.get("avg_data_reduction") or 0), 2),
             "total_arrays": int(r.get("total_arrays") or 0),
         })
+    # End-of-life arrays count used only (services/array_lifecycle): take their
+    # free space out of each day's vendor usable; their used part has no reserve.
+    adj = _eol_adjustment(fetch_n)
+    for p in full:
+        free, eol_used = adj.get(p["date"], (0.0, 0.0))
+        p["vendor_capacity_tb"] = p["total_capacity_tb"]
+        p["total_capacity_tb"] = round(max(p["total_capacity_tb"] - free, 0.0), 2)
+        p["eol_used_tb"] = round(eol_used, 2)
+        if free and p["total_capacity_tb"] > 0:
+            p["avg_utilization_pct"] = round(p["total_used_tb"] / p["total_capacity_tb"] * 100, 1)
     # Capacity policy, derived at read time (daily_stats stores vendor usable):
     # effective usable = usable less the reserve; utilisation against it.
     for p in full:
-        eff_pct = capacity_policy.effective_util_pct(p["total_used_tb"], p["total_capacity_tb"])
-        p["effective_capacity_tb"] = round(capacity_policy.effective_usable(p["total_capacity_tb"]), 2)
+        eff_pct = capacity_policy.effective_util_pct(p["total_used_tb"], p["total_capacity_tb"], p["eol_used_tb"])
+        p["effective_capacity_tb"] = round(capacity_policy.effective_usable(p["total_capacity_tb"], p["eol_used_tb"]), 2)
         p["effective_utilization_pct"] = round(eff_pct, 1) if eff_pct is not None else None
 
     # Chart data = the requested window (most recent `days` points).
@@ -113,7 +157,10 @@ def compute_daily_trend(days: int) -> dict:
         # what the Capacity page shows. The fields above stay vendor-usable based
         # (the fleet projected-full capacity alert reads them).
         "capacity_reserve_pct": capacity_policy.reserve_pct(),
-        "effective_usable_tb": round(capacity_policy.effective_usable(full[-1]["total_capacity_tb"]), 2) if full else 0.0,
+        "effective_usable_tb": full[-1]["effective_capacity_tb"] if full else 0.0,
+        # end-of-life arrays: free space left out of usable_tb (latest day)
+        "eol_excluded_tb": round(full[-1]["vendor_capacity_tb"] - full[-1]["total_capacity_tb"], 2) if full else 0.0,
+        "eol_used_tb": full[-1]["eol_used_tb"] if full else 0.0,
         "effective_headroom_tb": 0.0,
         "effective_days_to_full": None,
         "effective_projected_full_date": None,
@@ -146,7 +193,7 @@ def compute_daily_trend(days: int) -> dict:
         else:
             projection["trend"] = "stable"
         projection.update(capacity_policy.effective_projection(
-            last_used, usable, slope, STABLE_SLOPE_TB_PER_DAY))
+            last_used, usable, slope, STABLE_SLOPE_TB_PER_DAY, full[-1]["eol_used_tb"]))
 
     return {
         "data": out,
@@ -209,6 +256,7 @@ def forecast_capacity(array_name: Optional[str] = None,
         series = _daily_used_series_for_array(array_name, window_days)
         used = [p["used_tb"] for p in series]
         usable = series[-1]["usable_tb"] if series else 0.0
+        exempt = 0.0
         scope = array_name
     else:
         trend = compute_daily_trend(window_days)
@@ -216,6 +264,7 @@ def forecast_capacity(array_name: Optional[str] = None,
                    "usable_tb": p["total_capacity_tb"]} for p in trend["data"]]
         used = [p["used_tb"] for p in series]
         usable = trend["projection"]["usable_tb"]
+        exempt = trend["projection"].get("eol_used_tb") or 0.0   # end-of-life arrays' used: no reserve
         scope = "fleet"
 
     result = {
@@ -239,9 +288,9 @@ def forecast_capacity(array_name: Optional[str] = None,
         # The same forecast against EFFECTIVE usable (usable less the reserve,
         # services/capacity_policy); the UI shows these.
         "capacity_reserve_pct": capacity_policy.reserve_pct(),
-        "effective_usable_tb": round(capacity_policy.effective_usable(usable), 2),
+        "effective_usable_tb": round(capacity_policy.effective_usable(usable, exempt), 2),
         "effective_current_pct": (
-            round(capacity_policy.effective_util_pct(used[-1], usable), 1)
+            round(capacity_policy.effective_util_pct(used[-1], usable, exempt), 1)
             if used and usable > 0 else None),
         "effective_headroom_tb": None,
         "effective_days_to_full": None,
@@ -264,7 +313,7 @@ def forecast_capacity(array_name: Optional[str] = None,
         result["days_to_full"] = d2f
         result["projected_full_date"] = (datetime.now() + timedelta(days=d2f)).strftime("%Y-%m-%d")
     if usable > 0:
-        eff = capacity_policy.effective_projection(cur_used, usable, slope, STABLE_SLOPE_TB_PER_DAY)
+        eff = capacity_policy.effective_projection(cur_used, usable, slope, STABLE_SLOPE_TB_PER_DAY, exempt)
         for k in ("effective_headroom_tb", "effective_days_to_full", "effective_projected_full_date"):
             result[k] = eff[k]
 
@@ -280,7 +329,7 @@ def forecast_capacity(array_name: Optional[str] = None,
         result["projected_used_tb"] = round(proj_used, 2)
         result["projected_change_tb"] = round(proj_used - cur_used, 2)
         result["projected_pct"] = round(min(proj_used / usable * 100, 999), 1) if usable > 0 else None
-        eff_pct = capacity_policy.effective_util_pct(proj_used, usable) if usable > 0 else None
+        eff_pct = capacity_policy.effective_util_pct(proj_used, usable, exempt) if usable > 0 else None
         result["effective_projected_pct"] = round(min(eff_pct, 999), 1) if eff_pct is not None else None
 
     return result

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Download, TrendingUp, TrendingDown, Sparkles } from 'lucide-react'
+import { Archive, Download, TrendingUp, TrendingDown, Sparkles } from 'lucide-react'
 
 import {
   BarChart, Bar, LineChart, Line, ReferenceLine,
@@ -22,7 +22,7 @@ import type {
 import { parseUtc } from '@/utils/time'
 import {
   CAPACITY_CRIT_PCT, CAPACITY_WARN_PCT, capacityBarClass, capacityLevel, capacityTextClass,
-  effectiveUsableLabel, effectiveUtilPct, useCapacityPolicy, CAPACITY_COLORS, splitCapacity,
+  effectiveUsableLabel, effectiveUtilPct, useCapacityPolicy, CAPACITY_COLORS, splitCapacity, EOL_HELP,
 } from '@/utils/capacity'
 import CapacityReserveInfo from '@/components/common/CapacityReserveInfo'
 
@@ -90,6 +90,26 @@ function bucketEffUsable(r: CapacityBucket, reservePct: number): number {
   return r.effective_usable_tb ?? r.usable_tb * (1 - reservePct / 100)
 }
 
+/** Which arrays the end-of-life rule is applied to, and what it leaves out. */
+function EolNotice({ fleet }: { fleet: CapacityBreakdown['fleet'] }) {
+  const names = fleet.eol_array_names ?? []
+  return (
+    <div className="card py-2.5 text-xs text-gray-400 flex flex-wrap items-center gap-x-2 gap-y-1" title={EOL_HELP}>
+      <Archive size={14} className="text-gray-500 shrink-0" aria-hidden />
+      <span>
+        <span className="text-gray-200 font-medium">{fleet.eol_arrays} end-of-life array{fleet.eol_arrays === 1 ? '' : 's'}</span>
+        {names.length > 0 && <> (<span className="font-mono text-gray-300">{names.join(', ')}</span>)</>}
+        {' '}count only their used capacity ({tb(fleet.eol_used_tb ?? 0)}):{' '}
+        {tb(fleet.eol_excluded_tb ?? 0)} of free space is left out of usable, effective usable and free.
+      </span>
+      <span className="text-gray-600">
+        On-prem arrays past EOSL count automatically; mark others in Settings → Arrays → Phasing out.
+        The Lifecycle filter above shows them on their own.
+      </span>
+    </div>
+  )
+}
+
 function BreakdownTable<T extends CapacityBucket>({
   title, label, rows, keyField,
 }: {
@@ -120,7 +140,11 @@ function BreakdownTable<T extends CapacityBucket>({
               <tr key={keyField(r)} className="border-b border-gray-800/50 hover:bg-gray-800/30">
                 <td className="py-2 pr-4 text-gray-200 font-medium capitalize">{keyField(r)}</td>
                 <td className="py-2 pr-4 text-right text-gray-400">{r.arrays}</td>
-                <td className="py-2 pr-4 text-right text-gray-300">{tb(r.usable_tb)}</td>
+                <td className="py-2 pr-4 text-right text-gray-300"
+                  title={r.eol_arrays ? `Includes ${r.eol_arrays} end-of-life array${r.eol_arrays === 1 ? '' : 's'} at used capacity only; ${tb(r.eol_excluded_tb ?? 0)} of their free space left out` : undefined}>
+                  {tb(r.usable_tb)}
+                  {!!r.eol_arrays && <span className="ml-1 text-[10px] text-gray-500">({r.eol_arrays} EOL)</span>}
+                </td>
                 <td className="py-2 pr-4 text-right text-gray-300">{tb(bucketEffUsable(r, reserve))}</td>
                 <td className="py-2 pr-4 text-right text-gray-300">{tb(r.used_tb)}</td>
                 <td className="py-2 pr-4 text-right text-gray-300">{tb(r.free_tb)}</td>
@@ -1000,7 +1024,7 @@ export default function Capacity() {
   // reserve is visible inside each platform's total instead of hiding in "Free".
   const reserveLabel = `Reserve (${reserve}%)`
   const chartData = chartRows.map((r) => {
-    const sp = splitCapacity(r.used_tb, r.usable_tb, reserve)
+    const sp = splitCapacity(r.used_tb, r.usable_tb, reserve, r.eol_used_tb ?? 0)
     return {
       name: view === 'vendor' ? vendorName((r as VendorBucket).vendor) : (r as CloudBucket).cloud,
       Used: sp.used,
@@ -1043,8 +1067,9 @@ export default function Capacity() {
         <>
           {/* Fleet summary */}
           <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-            <StatCard label="Usable (vendor)" value={tb(fleet.usable_tb)}
-              sub={`${fleet.arrays} reporting arrays${fleet.stale_arrays ? ` · ${fleet.stale_arrays} stale not counted` : ''}`} />
+            <StatCard label={fleet.eol_arrays ? 'Usable (counted)' : 'Usable (vendor)'} value={tb(fleet.usable_tb)}
+              sub={`${fleet.arrays} reporting arrays${fleet.stale_arrays ? ` · ${fleet.stale_arrays} stale not counted` : ''}`
+                + (fleet.eol_arrays ? ` · ${tb(fleet.eol_excluded_tb ?? 0)} end-of-life free left out` : '')} />
             <StatCard label={<>{effectiveUsableLabel(reserve)} <CapacityReserveInfo size={11} /></>}
               value={tb(bucketEffUsable(fleet, reserve))}
               sub={`${reserve}% of usable reserved as overhead`} />
@@ -1058,6 +1083,8 @@ export default function Capacity() {
                 : fleetLevel === 'warning' ? `at or above ${CAPACITY_WARN_PCT}%`
                 : `${fleet.utilization_pct.toFixed(1)}% of vendor usable`} />
           </div>
+
+          {!!fleet.eol_arrays && <EolNotice fleet={fleet} />}
 
           {/* ── Capacity Trends ─────────────────────────────────────────── */}
           <FleetGrowthSummary />

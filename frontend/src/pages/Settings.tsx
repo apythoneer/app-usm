@@ -9,6 +9,7 @@ import { fmtDateTime, parseUtc } from '@/utils/time'
 import { severityBg } from '@/utils/formatters'
 import type { DBTableInfo, ManagedArray, ArrayVerifyResult, Vendor } from '@/api/types'
 import LogsTab from '@/pages/Logs'
+import { EOL_HELP, EOL_LABELS } from '@/utils/capacity'
 
 // ── Tab nav ───────────────────────────────────────────────────────────────────
 
@@ -1067,6 +1068,19 @@ function ArraysTab() {
     onError: (e, { name }) => toast.error(`${name} not changed: ${apiErrorMessage(e)}`),
   })
 
+  // "Phasing out": capacity totals count only this array's used capacity
+  const { mutate: togglePhaseOut } = useMutation({
+    mutationFn: ({ name, phase_out }: { name: string; phase_out: boolean }) =>
+      managedArraysApi.update(name, { phase_out }),
+    onSuccess: (_d, { name, phase_out }) => {
+      for (const k of ['managed-arrays', 'capacity-breakdown', 'capacity-history', 'fleet-overview', 'fleet-stats', 'daily-trend'])
+        qc.invalidateQueries({ queryKey: [k] })
+      toast.success(phase_out ? `${name} marked Phasing out: totals now count its used capacity only`
+                              : `${name} no longer marked Phasing out`)
+    },
+    onError: (e, { name }) => toast.error(`${name} not changed: ${apiErrorMessage(e)}`),
+  })
+
   const { mutate: deleteArray } = useMutation({
     mutationFn: (name: string) => managedArraysApi.remove(name),
     onSuccess: () => {
@@ -1174,6 +1188,7 @@ function ArraysTab() {
                 <th className="px-3 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Tag</th>
                 <th className="px-3 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">KeePass Key</th>
                 <th className="px-3 py-2 text-center text-xs text-gray-500 uppercase tracking-wide">Status</th>
+                <th className="px-3 py-2 text-center text-xs text-gray-500 uppercase tracking-wide" title={EOL_HELP}>Phasing out</th>
                 <th className="px-3 py-2 text-center text-xs text-gray-500 uppercase tracking-wide">On</th>
                 <th className="px-3 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">Actions</th>
               </tr>
@@ -1204,6 +1219,20 @@ function ArraysTab() {
                     }`}>
                       {arr.monitoring_status || '?'}
                     </span>
+                  </td>
+                  <td className="px-3 py-1.5 text-center whitespace-nowrap">
+                    <button
+                      onClick={() => togglePhaseOut({ name: arr.array_name, phase_out: !arr.phase_out })}
+                      title={arr.phase_out ? 'Phasing out: totals count used capacity only. Click to undo.'
+                        : 'Mark as phasing out: totals will count only its used capacity'}
+                      aria-label={`Phasing out ${arr.array_name}`}
+                      className={`relative w-7 h-3.5 rounded-full transition-colors ${arr.phase_out ? 'bg-amber-500' : 'bg-gray-600'}`}
+                    >
+                      <span className={`absolute top-0.5 w-2.5 h-2.5 bg-white rounded-full transition-transform ${arr.phase_out ? 'left-3.5' : 'left-0.5'}`} />
+                    </button>
+                    {arr.eol === 'eosl' && (
+                      <span className="ml-1.5 text-[10px] text-gray-400" title={`Past EOSL (${arr.eosl_date}) and on-prem: already counted as used only`}>EOSL</span>
+                    )}
                   </td>
                   <td className="px-3 py-1.5 text-center">
                     <button
@@ -1353,6 +1382,8 @@ function EditArrayModal({ arr, onClose, onSaved }: { arr: ManagedArray; onClose:
             <div><span className="text-gray-500">Status:</span> <span className="text-gray-300 ml-1">{arr.monitoring_status || '—'}</span></div>
             <div><span className="text-gray-500">Category:</span> <span className="text-gray-300 ml-1">{arr.category || '—'}</span></div>
             <div><span className="text-gray-500">Disposition:</span> <span className="text-gray-300 ml-1">{arr.disposition || '—'}</span></div>
+            <div><span className="text-gray-500">EOSL date:</span> <span className="text-gray-300 ml-1">{arr.eosl_date || '—'}</span></div>
+            <div title={EOL_HELP}><span className="text-gray-500">Lifecycle:</span> <span className="text-gray-300 ml-1">{arr.eol ? `${EOL_LABELS[arr.eol]} (totals: used only)` : 'Active'}</span></div>
           </div>
 
           {/* FQDN */}
