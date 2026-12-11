@@ -4,7 +4,7 @@ Main API v1 router — assembles all sub-routers.
 
 from fastapi import APIRouter
 
-from app.api.v1 import arrays, volumes, hosts, alerts, analytics, scheduler, settings, chat, backup
+from app.api.v1 import arrays, volumes, hosts, alerts, analytics, scheduler, settings, chat, backup, lifecycle
 
 router = APIRouter()
 
@@ -17,3 +17,4 @@ router.include_router(scheduler.router)
 router.include_router(settings.router)
 router.include_router(chat.router)
 router.include_router(backup.router)
+router.include_router(lifecycle.router)

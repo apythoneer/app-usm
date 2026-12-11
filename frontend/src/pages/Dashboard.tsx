@@ -22,6 +22,7 @@ import {
 import { fmtDateTime } from '@/utils/time'
 import { capacityLevel, capacityTextClass, effectiveUsableLabel, useCapacityPolicy } from '@/utils/capacity'
 import CapacityReserveInfo from '@/components/common/CapacityReserveInfo'
+import ExpiringPanel from '@/components/lifecycle/ExpiringPanel'
 
 // ── Cloud provider icons ─────────────────────────────────────────────────────
 
@@ -875,6 +876,9 @@ export default function Dashboard() {
             : 'text-green-400'}
           onClick={() => navigate('/alerts')} />
       </div>
+
+      {/* Licences, support, certificates and EOSL dates expired or expiring soon */}
+      <ExpiringPanel />
 
       {/* Arrays section */}
       <div ref={arraysRef}>

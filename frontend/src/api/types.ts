@@ -154,6 +154,35 @@ export interface Host {
   host_group?: string
   volumes?: string[]
   last_updated?: string
+  /** CMDB record of the server behind this host; null = not found, absent = CMDB not read */
+  cmdb?: CmdbProfile | null
+}
+
+/** An application linked to a server in the CMDB (no people fields). */
+export interface CmdbApp {
+  acronym: string
+  name: string
+  sox: boolean
+  bia: boolean
+  critical: boolean
+  tier: string | null
+}
+
+/** CMDB context for a server (stormart CMSHost + application links). */
+export interface CmdbProfile {
+  cmdb_name: string | null
+  /** CMDB status: PRODUCTION, TEST, DEVELOPMENT, ... */
+  environment: string | null
+  /** Owning support team */
+  support_group: string | null
+  physical_virtual: string | null
+  os: string | null
+  server_function: string | null
+  apps: CmdbApp[]
+  sox: boolean
+  sox_in_scope: boolean
+  bia: boolean
+  critical: boolean
 }
 
 export interface Alert {

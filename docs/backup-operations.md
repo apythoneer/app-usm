@@ -32,11 +32,21 @@ Mountain; the view queries `stormart` live.
 |---|---|
 | `GET /api/v1/backup/jobs?window=1\|7\|30\|90&client=&status=a,b&limit=` | KPIs, `by_status`, `by_workload` (top 10), hourly/daily dedupe trend, newest rows (≤ 500). Sizes are **bytes** (`data_bytes`, `written_bytes`). |
 | `GET /api/v1/backup/status` | Last pipeline run (`stormart.cvlt_job_runs`, error = last traceback line), last successful run, newest loaded row. |
+| `GET /api/v1/backup/coverage?env=PRODUCTION&days=7` | **Coverage tab** (#147): each CMDB server with storage from an ORBITS array → protected / at risk / not backed up, from the newest clean job (`Completed`, `Completed with warnings`, `Committed`) within `days`. Cached 10 min. |
 
 Both use the ORBITS DB login, issue SELECTs only (native Postgres) and cache each query
 for 2 min: `cvlt_backupjobsummary` has no `start_time` index, so a 30-day aggregate scans
 ~600k rows (~3 s). The standalone `backup-ops` service still runs; retire it (teardown
 below) once the ORBITS page is confirmed in prod.
+
+**Coverage (#147), how it is worked out.** `hosts_cache` (host objects on every ORBITS
+array) → CMDB server via the short host name (`services/cmdb.py`: first DNS label, then the
+`_`-separated parts) → Commvault jobs whose `upper(split_part(client_name,'.',1))` matches.
+Hypervisors (ESX in the name or OS, or a VSPHERE / HYPER-V app) are excluded: their VMs are
+backed up under the VM names. Hosts with no CMDB match are counted, not listed. Limits: a
+server backed up under a different client name shows as a false gap, and history only goes
+back to the pipeline's first load (2026-10-18). First live run (PRODUCTION, 7 days): 998
+servers, 880 protected, 16 at risk, 102 not backed up.
 
 ---
 
@@ -186,3 +196,4 @@ the PVC is the living source of truth. A stale seed fails hard (401 on report �
 | #135 | PJ's v2 script: Datadog failure events only for jobs started in the last 24 h |
 | #136 | PJ's v3 script: resolution events `alert_type: success` + `check:` tag |
 | #145 | Backup Operations moved into ORBITS (`/backup` + `/api/v1/backup/*`); sidebar grouped Storage / Backup |
+| #147 | Coverage tab: CMDB servers on ORBITS storage vs. clean Commvault backups (`/api/v1/backup/coverage`) |

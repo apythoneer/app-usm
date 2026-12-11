@@ -225,6 +225,29 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Expiring soon, backup coverage and CMDB context from stormart** (#147). Three read-only
+  views over data the storage-ops platform and the CMDB already load into `stormart`
+  (Postgres only; on SQL Server they fall back or report "unavailable").
+  - Dashboard → **Expiring soon**: licences, support contracts, certificates, maintenance and
+    end-of-support dates that have expired or are coming up, each marked Expired / Within
+    30 days / Coming up. Windows: certificates, licences and support 90 days, maintenance
+    180, end of support 365. Sources: `managed_arrays` (EOSL / maintenance) plus
+    `storagegrid_dim_grid`, `pure_dim_certificate` and `ontap_dim_certificate` (ONTAP CA
+    certs left out; only the newest certificate of a given name counts). A source that
+    fails is named on the card instead of hiding the rest. New `GET /api/v1/lifecycle/expiring`
+    (cached 30 min).
+  - Backup Operations → **Coverage** tab (`/backup?tab=coverage`): every CMDB server that
+    has storage from an ORBITS array, and whether Commvault backed it up cleanly within the
+    chosen window (1 / 3 / 7 / 14 / 30 days): **Protected**, **At risk** (jobs ran but none
+    clean) or **Not backed up**. Filters for environment, SOX / BIA / critical apps and
+    status; per-team gap counts. Hypervisors (ESX hosts, VMware / Hyper-V platform servers)
+    are excluded because their VMs are backed up by name. New `GET /api/v1/backup/coverage`
+    (cached 10 min).
+  - Hosts: **Environment**, **Application**, **Owner team** and SOX / BIA / critical flags
+    from the CMDB (`CMSHost`, `CMSMal2Server`, `CMSMalApps`, `ASR_SOX_InScope`); the host
+    popup shows the full CMDB record and its applications. `GET /hosts` adds a `cmdb`
+    object per host and `cmdb_available`. Hosts are matched on the short name (~90 % of
+    non-ESX hosts). No people fields are read.
 - **Datadog paging history, test event and visible errors** (CIPIPE-1432, #146).
   - Alerts → **Paged only**: each paged alert shows its Datadog state (**Open**,
     **Recovering** = cleared but the recovery event not sent yet, **Recovered**), when it
