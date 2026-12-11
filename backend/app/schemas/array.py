@@ -190,6 +190,10 @@ class ManagedArray(BaseModel):
     mgmt_ip: Optional[str] = None
     collector_zone: Optional[str] = None
     monitoring_status: Optional[str] = None
+    # end-of-life (services/array_lifecycle): phase_out = manual flag; eol = the
+    # resulting reason ("eosl" / "phase_out") or None. EOL arrays count used only.
+    phase_out: bool = False
+    eol: Optional[str] = None
     dim_sync_at: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
@@ -214,6 +218,8 @@ class ManagedArrayUpdate(BaseModel):
     # "" clears it (back to the home zone)
     collector_zone: Optional[str] = None
     monitoring_status: Optional[str] = None
+    # "Phasing out": capacity totals count only this array's used capacity
+    phase_out: Optional[bool] = None
 
 
 class ArrayVerifyResult(BaseModel):

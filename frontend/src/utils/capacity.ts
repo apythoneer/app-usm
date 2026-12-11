@@ -57,16 +57,21 @@ export function capacityHex(pct?: number | null): string {
 }
 
 /** Vendor usable -> effective usable (same unit). */
-export function effectiveUsable(usable: number, reservePct = DEFAULT_CAPACITY_RESERVE_PCT): number {
-  return usable * (1 - reservePct / 100)
+export function effectiveUsable(
+  usable: number, reservePct = DEFAULT_CAPACITY_RESERVE_PCT, exempt = 0,
+): number {
+  // exempt = end-of-life arrays' used capacity inside `usable`: counted in full, no
+  // reserve (backend services/array_lifecycle + capacity_policy.effective_usable)
+  const ex = Math.min(Math.max(exempt, 0), Math.max(usable, 0))
+  return (usable - ex) * (1 - reservePct / 100) + ex
 }
 
 /** used / effective usable * 100; null when there is no usable figure. */
 export function effectiveUtilPct(
-  used?: number | null, usable?: number | null, reservePct = DEFAULT_CAPACITY_RESERVE_PCT,
+  used?: number | null, usable?: number | null, reservePct = DEFAULT_CAPACITY_RESERVE_PCT, exempt = 0,
 ): number | null {
   if (used == null || usable == null) return null
-  const eff = effectiveUsable(usable, reservePct)
+  const eff = effectiveUsable(usable, reservePct, exempt)
   return eff > 0 ? (used / eff) * 100 : null
 }
 
@@ -121,10 +126,10 @@ export interface CapacitySplit {
 }
 
 export function splitCapacity(
-  used: number, usable: number, reservePct = DEFAULT_CAPACITY_RESERVE_PCT,
+  used: number, usable: number, reservePct = DEFAULT_CAPACITY_RESERVE_PCT, exempt = 0,
 ): CapacitySplit {
   const u = Math.max(used, 0), total = Math.max(usable, 0)
-  const effective = effectiveUsable(total, reservePct)
+  const effective = effectiveUsable(total, reservePct, exempt)
   return {
     used: u,
     free: Math.max(effective - u, 0),
@@ -134,3 +139,13 @@ export function splitCapacity(
     usable: total,
   }
 }
+
+
+/** End-of-life rule labels (backend services/array_lifecycle.LABELS). */
+export const EOL_LABELS: Record<string, string> = {
+  eosl: 'Past EOSL (on-prem)',
+  phase_out: 'Phasing out',
+}
+export const EOL_HELP =
+  'End-of-life arrays (on-prem and past their EOSL date, or marked "Phasing out" in Settings → Arrays) ' +
+  "can't take new data, so capacity totals count only their used capacity: their free space and reserve are left out."

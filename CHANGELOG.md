@@ -225,6 +225,22 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **End-of-life arrays count only their used capacity** (#149). An array is end-of-life when it
+  is on-prem and its EOSL date (`managed_arrays.eosl_date`) has passed, or when someone switches
+  on the new **Phasing out** toggle in Settings → Arrays (new column `managed_arrays.phase_out`,
+  added by the collector's migration). Such an array adds its used capacity to every fleet
+  capacity total and nothing more: counted usable = used, no reserve taken off it, free = 0.
+  Applies everywhere (Dashboard, Fleet, Capacity, Capacity Explorer, daily trend, forecast,
+  Excel export, chat); per-array figures and alerts are unchanged. One rule in
+  `services/array_lifecycle.py`, carried on `fleet_scope.ArrayState.eol`.
+  - Capacity page lists the end-of-life arrays and the free space left out; Capacity Explorer
+    gets a Lifecycle slicer (all / exclude end-of-life / end-of-life only); Fleet badges EOL
+    arrays and shows their lifecycle in the detail view.
+  - `daily_stats` now stores raw vendor usable; the trend applies the rule when read, so past
+    days follow today's end-of-life list.
+- **Capacity Excel export: filter dropdowns on every sheet** (#149), plus Lifecycle, EOSL date,
+  vendor usable and counted usable columns on the Arrays sheet, end-of-life counts and the
+  free space left out on the summary sheets, and a note explaining the rule.
 - **Chat: hosts by environment** (#148). "How many test hosts vs production?" used to go to
   Text-to-SQL, which has no environment data, and failed after ~90 s. A new vetted intent,
   `hosts_by_environment`, answers in seconds from the CMDB (same lookup as the Hosts page):

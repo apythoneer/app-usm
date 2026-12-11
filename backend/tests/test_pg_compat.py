@@ -43,6 +43,8 @@ def test_bit_columns():
     assert '"resolved" = TRUE' in t("UPDATE orbits_dev.messages SET resolved = 1 WHERE id = ?")
     assert 'COALESCE("suppressed", FALSE) = FALSE' in t("SELECT 1 FROM orbits_dev.messages WHERE ISNULL(suppressed, 0) = 0")
     assert "CAST(CAST(%s AS INT) AS BOOLEAN)" in t("UPDATE orbits_dev.managed_arrays SET enabled = ? WHERE array_name = ?")
+    # manual end-of-life flag (services/array_lifecycle)
+    assert "CAST(CAST(%s AS INT) AS BOOLEAN)" in t("UPDATE orbits_dev.managed_arrays SET phase_out = ? WHERE array_name = ?")
     tr = translate("INSERT INTO orbits_dev.protection_groups_cache (array_name, replication_enabled) VALUES (?, ?)")
     assert tr.params == 2 and "CAST(CAST(%s AS INT) AS BOOLEAN)" in tr.with_params
 

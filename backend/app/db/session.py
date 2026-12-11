@@ -1068,6 +1068,7 @@ def init_database() -> None:
             ("collector_zone",   "NVARCHAR(20)"),   # COLLECTOR_ZONE routing; NULL = home zone
             ("dim_sync_at",      "DATETIME2"),
             ("monitoring_status","NVARCHAR(50) DEFAULT 'unknown'"),
+            ("phase_out",        "BIT DEFAULT 0"),      # manual end-of-life: totals count used only
         ]
         for col_name, col_type in _dim_columns:
             cursor.execute(f"""
@@ -1283,6 +1284,8 @@ def _init_postgres() -> None:
         managed = f'"{schema}"."{physical_name("managed_arrays")}"'
         cursor.execute_native(f'ALTER TABLE {managed} ADD COLUMN IF NOT EXISTS "collector_zone" '
                               f'varchar(20) COLLATE "{schema}"."{collation}"')
+        # manual end-of-life flag (services/array_lifecycle): totals count used only
+        cursor.execute_native(f'ALTER TABLE {managed} ADD COLUMN IF NOT EXISTS "phase_out" boolean DEFAULT false')
         messages = f'"{schema}"."{physical_name("messages")}"'
         cursor.execute_native(f'ALTER TABLE {messages} ADD COLUMN IF NOT EXISTS "datadog_resolved" timestamp')
     # Views over the shared CMS tables: optional (the chat explains without them),

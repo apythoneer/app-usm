@@ -10,7 +10,7 @@ import type { CapacityHistoryResponse, CapacityHistoryPoint } from '@/api/types'
 import {
   CAPACITY_COLORS, CAPACITY_CRIT_PCT, CAPACITY_WARN_PCT, DEFAULT_CAPACITY_RESERVE_PCT,
   capacityHex, capacityLevel, capacityTextClass, effectiveUsable, effectiveUtilPct, reserveTooltip,
-  splitCapacity,
+  splitCapacity, EOL_HELP, EOL_LABELS,
 } from '@/utils/capacity'
 
 // Match the dashboard's existing recharts palette (the brand here). Used vs Free
@@ -43,6 +43,8 @@ export default function CapacityExplorer() {
   const [vendor, setVendor] = useState('')
   const [model, setModel] = useState('')
   const [groups, setGroups] = useState<Set<string>>(new Set())   // empty = all
+  // lifecycle slicer: '' all, 'active' leaves end-of-life arrays out, 'eol' only them
+  const [life, setLife] = useState<'' | 'active' | 'eol'>('')
   const [groupSearch, setGroupSearch] = useState('')
 
   const { data, isLoading, isError } = useQuery<CapacityHistoryResponse>({
@@ -70,6 +72,9 @@ export default function CapacityExplorer() {
   // Utilisation is measured against effective usable (usable less this reserve).
   const reserve = data?.capacity_reserve_pct ?? DEFAULT_CAPACITY_RESERVE_PCT
 
+  // End-of-life arrays (on-prem past EOSL / "Phasing out"): the API already sends
+  // their total_tb = used_tb; their used part carries no reserve (exempt below).
+  const eolOf = useMemo(() => new Map(arrays.filter(a => a.eol).map(a => [a.array_name, a.eol as string])), [arrays])
   const vendors = useMemo(() => [...new Set(arrays.map(a => a.vendor))].sort(), [arrays])
   const models = useMemo(() => [...new Set(arrays.map(a => a.model).filter(Boolean))].sort(), [arrays])
   const allGroups = useMemo(() => [...new Set(arrays.map(a => a.group))].sort(), [arrays])
@@ -85,10 +90,12 @@ export default function CapacityExplorer() {
       if (vendor && a.vendor !== vendor) continue
       if (model && a.model !== model) continue
       if (groups.size && !groups.has(a.group)) continue
+      if (life === 'active' && a.eol) continue
+      if (life === 'eol' && !a.eol) continue
       names.add(a.array_name)
     }
     return names
-  }, [arrays, vendor, model, groups])
+  }, [arrays, vendor, model, groups, life])
 
   // Aggregate the filtered subset per day. Each array contributes its reading for
   // the day, or — if it missed the day — its last reading from up to FILL_DAYS
@@ -110,7 +117,7 @@ export default function CapacityExplorer() {
     const gap = (a: string, b: string) => Math.round((Date.parse(a) - Date.parse(b)) / 86_400_000)
     const last = new Map<string, CapacityHistoryPoint>()
     const series = days.map((d) => {
-      let used = 0, total = 0
+      let used = 0, total = 0, exempt = 0
       for (const [a, m] of byArray) {
         const hit = m.get(d)
         if (hit) { last.set(a, hit) }
@@ -118,8 +125,9 @@ export default function CapacityExplorer() {
         if (!p) continue
         if (!hit && gap(d, p.d) > FILL_DAYS) continue
         used += p.used_tb; total += p.total_tb
+        if (eolOf.has(a)) exempt += p.used_tb
       }
-      const sp = splitCapacity(used, total, reserve)
+      const sp = splitCapacity(used, total, reserve, exempt)
       return { d, used: Math.round(sp.used), free: Math.round(sp.free), reserve: Math.round(sp.reserve),
                reserveInUse: Math.round(sp.reserveInUse), effective: Math.round(sp.effective),
                usable: Math.round(total) }
@@ -131,7 +139,7 @@ export default function CapacityExplorer() {
       if (lastDay && gap(lastDay, p.d) <= FILL_DAYS) current.set(a, p)
     }
     return { series, lastByArray: current }
-  }, [points, selected, reserve])
+  }, [points, selected, reserve, eolOf])
 
   // KPIs = the chart's last point. Utilisation is capacity-weighted
   // (sum used / sum EFFECTIVE usable), not a mean of per-array percentages.
@@ -140,35 +148,44 @@ export default function CapacityExplorer() {
     const n = rows.length
     const totalUsed = rows.reduce((s, r) => s + r.used_tb, 0)
     const totalUsable = rows.reduce((s, r) => s + r.total_tb, 0)
-    const usedPct = effectiveUtilPct(totalUsed, totalUsable, reserve) ?? 0
-    return { n, totalUsed, totalUsable, usedPct, freePct: totalUsable > 0 ? Math.max(100 - usedPct, 0) : 0 }
-  }, [lastByArray, reserve])
+    const eolRows = [...lastByArray.entries()].filter(([a]) => eolOf.has(a))
+    const exempt = eolRows.reduce((s, [, r]) => s + r.used_tb, 0)
+    const usedPct = effectiveUtilPct(totalUsed, totalUsable, reserve, exempt) ?? 0
+    return { n, totalUsed, totalUsable, exempt, eolN: eolRows.length, usedPct,
+             freePct: totalUsable > 0 ? Math.max(100 - usedPct, 0) : 0 }
+  }, [lastByArray, reserve, eolOf])
 
   // Effective capacity per platform in the selection (+ the whole selection first).
   const effRows = useMemo(() => {
     const vendorOf = new Map(arrays.map((a) => [a.array_name, a.vendor]))
-    const by = new Map<string, { used: number; usable: number; n: number }>()
+    type G = { used: number; usable: number; exempt: number; n: number }
+    const by = new Map<string, G>()
     for (const [a, p] of lastByArray) {
       const v = vendorOf.get(a) ?? 'other'
-      const g = by.get(v) ?? { used: 0, usable: 0, n: 0 }
+      const g = by.get(v) ?? { used: 0, usable: 0, exempt: 0, n: 0 }
       g.used += p.used_tb; g.usable += p.total_tb; g.n += 1
+      if (eolOf.has(a)) g.exempt += p.used_tb
       by.set(v, g)
     }
-    const row = (name: string, g: { used: number; usable: number; n: number }, total = false) => {
-      const eff = effectiveUsable(g.usable, reserve)
-      return { name, total, n: g.n, used: g.used, eff, pct: eff > 0 ? (g.used / eff) * 100 : null }
+    const row = (name: string, g: G, total = false) => {
+      const eff = effectiveUsable(g.usable, reserve, g.exempt)
+      // all end-of-life: full by definition (used only), not a utilisation problem
+      const allEol = g.n > 0 && g.exempt >= g.usable - 1e-6
+      return { name: allEol ? `${name} · end-of-life, used only` : name, total, n: g.n, used: g.used, eff,
+               pct: eff > 0 && !allEol ? (g.used / eff) * 100 : null }
     }
     const rows = [...by.entries()].map(([v, g]) => row(vendorName(v), g)).sort((x, y) => y.eff - x.eff)
-    return [row('All selected', { used: kpi.totalUsed, usable: kpi.totalUsable, n: kpi.n }, true), ...rows]
-  }, [arrays, lastByArray, reserve, kpi])
+    return [row('All selected', { used: kpi.totalUsed, usable: kpi.totalUsable, exempt: kpi.exempt, n: kpi.n }, true), ...rows]
+  }, [arrays, lastByArray, reserve, kpi, eolOf])
 
   // per-array list (latest), busiest first
   const arrayRows = useMemo(() => {
     return [...lastByArray.entries()]
       .map(([a, p]) => ({ a, used_tb: p.used_tb, total_tb: p.total_tb, used_pct: p.used_pct,
+                          eol: eolOf.get(a),
                           eff_pct: effectiveUtilPct(p.used_tb, p.total_tb, reserve) ?? 0 }))
       .sort((x, y) => y.used_tb - x.used_tb)
-  }, [lastByArray, reserve])
+  }, [lastByArray, reserve, eolOf])
 
   function toggleGroup(g: string) {
     setGroups(prev => { const n = new Set(prev); n.has(g) ? n.delete(g) : n.add(g); return n })
@@ -177,12 +194,13 @@ export default function CapacityExplorer() {
   function toggleAll() {
     setGroups(allSelected ? new Set(allGroups) : new Set())   // toggle between all-explicit and none(=all)
   }
-  function reset() { setVendor(''); setModel(''); setGroups(new Set()); setGroupSearch('') }
+  function reset() { setVendor(''); setModel(''); setGroups(new Set()); setGroupSearch(''); setLife('') }
 
   const activeChips = [
     vendor && { k: 'Vendor', v: vendor, clear: () => setVendor('') },
     model && { k: 'Model', v: model, clear: () => setModel('') },
     groups.size > 0 && groups.size < allGroups.length && { k: 'Groups', v: `${groups.size} selected`, clear: () => setGroups(new Set()) },
+    life && { k: 'Lifecycle', v: life === 'eol' ? 'End-of-life only' : 'Excluding end-of-life', clear: () => setLife('') },
   ].filter(Boolean) as { k: string; v: string; clear: () => void }[]
 
   const sel = 'w-full bg-gray-800 border border-gray-700 text-xs text-gray-200 rounded-lg px-2 py-1.5 focus:outline-none focus:border-brand-500'
@@ -213,6 +231,16 @@ export default function CapacityExplorer() {
           <select value={vendor} onChange={e => setVendor(e.target.value)} className={`${sel} mt-1`}>
             <option value="">All</option>
             {vendors.map(v => <option key={v} value={v}>{v}</option>)}
+          </select>
+        </div>
+
+        <div>
+          <label className="text-[11px] text-gray-500" title={EOL_HELP}>Lifecycle</label>
+          <select value={life} onChange={e => setLife(e.target.value as '' | 'active' | 'eol')} className={`${sel} mt-1`}
+            title={EOL_HELP}>
+            <option value="">All arrays</option>
+            <option value="active">Exclude end-of-life</option>
+            <option value="eol">End-of-life only ({eolOf.size})</option>
           </select>
         </div>
 
@@ -265,10 +293,16 @@ export default function CapacityExplorer() {
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <KpiCard label="Arrays" value={String(kpi.n)} />
           <KpiCard label="Total Usable" value={tb(kpi.totalUsable)}
-            sub={`${tb(effectiveUsable(kpi.totalUsable, reserve))} effective · ${tb(kpi.totalUsable - effectiveUsable(kpi.totalUsable, reserve))} reserve (${reserve}%)`} />
+            sub={`${tb(effectiveUsable(kpi.totalUsable, reserve, kpi.exempt))} effective · ${tb(kpi.totalUsable - effectiveUsable(kpi.totalUsable, reserve, kpi.exempt))} reserve (${reserve}%)`
+              + (kpi.eolN ? ` · ${kpi.eolN} end-of-life counted as used only` : '')} />
           <KpiCard label="Used" value={tb(kpi.totalUsed)} sub={`of ${tb(kpi.totalUsable)} usable`} />
-          <KpiCard label="Used %" value={`${kpi.usedPct.toFixed(1)}%`} sub={`used / effective usable (−${reserve}%)`} />
-          <KpiCard label="Free %" value={`${kpi.freePct.toFixed(1)}%`} sub="free / effective usable" />
+          {kpi.n > 0 && kpi.eolN === kpi.n ? (<>
+            <KpiCard label="Used %" value="—" sub="end-of-life arrays count used only" />
+            <KpiCard label="Free %" value="—" sub="no usable free space (being phased out)" />
+          </>) : (<>
+            <KpiCard label="Used %" value={`${kpi.usedPct.toFixed(1)}%`} sub={`used / effective usable (−${reserve}%)`} />
+            <KpiCard label="Free %" value={`${kpi.freePct.toFixed(1)}%`} sub="free / effective usable" />
+          </>)}
         </div>
 
         {/* Effective capacity: used against effective usable, per platform */}
@@ -310,11 +344,19 @@ export default function CapacityExplorer() {
               <tbody>
                 {arrayRows.map(r => (
                   <tr key={r.a} className="border-t border-gray-800">
-                    <td className="py-1.5 pr-3 font-mono text-gray-200">{r.a}</td>
+                    <td className="py-1.5 pr-3 font-mono text-gray-200">
+                      {r.a}
+                      {r.eol && (
+                        <span className="ml-2 text-[10px] font-sans px-1.5 py-0.5 rounded border border-gray-600 text-gray-400"
+                          title={EOL_HELP}>{EOL_LABELS[r.eol] ?? 'End-of-life'}</span>
+                      )}
+                    </td>
                     <td className="pr-3 text-right text-gray-300">{tb(r.used_tb)}</td>
-                    <td className="pr-3 text-right text-gray-400">{tb(r.total_tb)}</td>
+                    <td className="pr-3 text-right text-gray-400" title={r.eol ? 'End-of-life: counted as its used capacity only' : undefined}>{tb(r.total_tb)}</td>
                     <td className="text-right">
-                      <span className={capacityTextClass(r.eff_pct)} title={`${r.used_pct.toFixed(1)}% of vendor usable`}>{r.eff_pct.toFixed(1)}%</span>
+                      {r.eol
+                        ? <span className="text-gray-500" title={`${r.used_pct.toFixed(1)}% of vendor usable; counted as used only`}>used only</span>
+                        : <span className={capacityTextClass(r.eff_pct)} title={`${r.used_pct.toFixed(1)}% of vendor usable`}>{r.eff_pct.toFixed(1)}%</span>}
                     </td>
                   </tr>
                 ))}
@@ -327,7 +369,9 @@ export default function CapacityExplorer() {
                     <td className="py-1.5 pr-3 text-gray-300">Total ({kpi.n} arrays)</td>
                     <td className="pr-3 text-right text-gray-200">{tb(kpi.totalUsed)}</td>
                     <td className="pr-3 text-right text-gray-200">{tb(kpi.totalUsable)}</td>
-                    <td className={`text-right ${capacityTextClass(kpi.usedPct)}`}>{kpi.usedPct.toFixed(1)}%</td>
+                    {kpi.eolN === kpi.n
+                      ? <td className="text-right text-gray-500">used only</td>
+                      : <td className={`text-right ${capacityTextClass(kpi.usedPct)}`}>{kpi.usedPct.toFixed(1)}%</td>}
                   </tr>
                 </tfoot>
               )}

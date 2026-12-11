@@ -18,7 +18,7 @@ from app.schemas.array import (
 )
 from app.core.config import get_settings
 from app.collectors import health as health_mod
-from app.services import capacity_policy, fleet_scope
+from app.services import array_lifecycle, capacity_policy, fleet_scope
 
 logger = logging.getLogger("usm.api.arrays")
 router = APIRouter(prefix="/arrays", tags=["arrays"])
@@ -375,6 +375,9 @@ def _row_to_managed(row: dict) -> ManagedArray:
         mgmt_ip=row.get("mgmt_ip"),
         collector_zone=row.get("collector_zone"),
         monitoring_status=row.get("monitoring_status"),
+        phase_out=bool(row.get("phase_out") or False),
+        eol=array_lifecycle.eol_reason(row.get("group_label"), row.get("site"), row.get("technology"),
+                                       row.get("eosl_date"), row.get("phase_out")),
         dim_sync_at=str(row["dim_sync_at"]) if row.get("dim_sync_at") else None,
         created_at=str(row["created_at"]) if row.get("created_at") else None,
         updated_at=str(row["updated_at"]) if row.get("updated_at") else None,
@@ -445,6 +448,9 @@ async def update_managed_array(array_name: str, body: ManagedArrayUpdate):
         if body.monitoring_status is not None:
             sets.append("monitoring_status = ?")
             params.append(body.monitoring_status)
+        if body.phase_out is not None:
+            sets.append("phase_out = ?")
+            params.append(1 if body.phase_out else 0)
         if body.collector_zone is not None:
             zone = body.collector_zone.strip().lower()
             if zone and not re.fullmatch(r"[a-z0-9-]{1,20}", zone):
@@ -468,6 +474,8 @@ async def update_managed_array(array_name: str, body: ManagedArrayUpdate):
             return row_to_dict(cursor, cursor.fetchone())
     row = await run_in_threadpool(_update)
     _invalidate_scheduler_cache()
+    if body.phase_out is not None or body.enabled is not None:
+        _invalidate_capacity_caches()
     return _row_to_managed(row)
 
 
@@ -648,6 +656,18 @@ async def verify_array(array_name: str):
 
         return result
     return await run_in_threadpool(_verify)
+
+
+def _invalidate_capacity_caches():
+    """A Phasing-out / enabled change alters every capacity total: drop the cached
+    fleet scope and the cached capacity reads so the next request recomputes."""
+    try:
+        fleet_scope._cache.clear()
+        from app.api.v1 import analytics
+        analytics._caphist_cache.clear()
+        analytics._fleet_overview_cache.clear()
+    except Exception:
+        pass
 
 
 def _invalidate_scheduler_cache():

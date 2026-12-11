@@ -292,35 +292,63 @@ def _busiest(p: Params) -> Result:
     return Result("\n".join(lines), len(rows))
 
 
+def _capacity_rows(vendor: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Per-array usable / used with the end-of-life rule applied (services/
+    array_lifecycle): an EOL array adds only its used capacity, like the Dashboard."""
+    from app.services import array_lifecycle, fleet_scope
+    scope = fleet_scope.load_scope()
+    args = (vendor,) if vendor else ()
+    rows = _rows(f"""SELECT mc.array_name, mc.vendor, CAST(mc.capacity_total AS FLOAT) AS total,
+                            CAST(mc.capacity_used AS FLOAT) AS used
+                     FROM {SCHEMA}.metrics_current mc WITH (NOLOCK) {_active_join()}
+                       AND mc.capacity_total > 0{' AND mc.vendor = ?' if vendor else ''}""", args)
+    for r in rows:
+        r["eol"] = scope.eol(r["array_name"])
+        r["vendor_total"] = float(r["total"] or 0)
+        r["used"] = float(r["used"] or 0)
+        r["total"] = array_lifecycle.counted_usable(r["vendor_total"], r["used"], r["eol"])
+    return rows
+
+
+def _eol_note(rows: List[Dict[str, Any]]) -> str:
+    eol = [r for r in rows if r["eol"]]
+    if not eol:
+        return ""
+    left_out = sum(r["vendor_total"] - r["total"] for r in eol)
+    return (f" {len(eol)} end-of-life array{'s' if len(eol) != 1 else ''} count only their used capacity, "
+            f"so {_tb(left_out)} of their free space is left out.")
+
+
 def _fleet_capacity(p: Params) -> Result:
-    args = (p.vendor,) if p.vendor else ()
-    r = _rows(f"""SELECT COUNT(*) AS arrays, SUM(CAST(mc.capacity_total AS FLOAT)) AS total,
-                         SUM(CAST(mc.capacity_used AS FLOAT)) AS used
-                  FROM {SCHEMA}.metrics_current mc WITH (NOLOCK) {_active_join()}
-                    AND mc.capacity_total > 0{' AND mc.vendor = ?' if p.vendor else ''}""", args)[0]
-    if not r["arrays"]:
+    rows = _capacity_rows(p.vendor)
+    if not rows:
         return Result(f"No{_scope(p)} capacity data found.")
-    total, used = float(r["total"] or 0), float(r["used"] or 0)
+    total, used = sum(r["total"] for r in rows), sum(r["used"] for r in rows)
     pct = used / total * 100 if total else 0
-    return Result(f"Across {r['arrays']}{_scope(p)} arrays reporting capacity, {_tb(used)} of {_tb(total)} "
-                  f"is used ({pct:.1f}%), leaving {_tb(total - used)} free.", int(r["arrays"]))
+    return Result(f"Across {len(rows)}{_scope(p)} arrays reporting capacity, {_tb(used)} of {_tb(total)} "
+                  f"is used ({pct:.1f}%), leaving {_tb(total - used)} free.{_eol_note(rows)}", len(rows))
 
 
 def _capacity_by_vendor(p: Params) -> Result:
-    rows = _rows(f"""SELECT mc.vendor, COUNT(*) AS arrays, SUM(CAST(mc.capacity_total AS FLOAT)) AS total,
-                            SUM(CAST(mc.capacity_used AS FLOAT)) AS used
-                     FROM {SCHEMA}.metrics_current mc WITH (NOLOCK) {_active_join()}
-                       AND mc.capacity_total > 0
-                     GROUP BY mc.vendor ORDER BY SUM(CAST(mc.capacity_total AS FLOAT)) DESC""")
+    rows = _capacity_rows()
     if not rows:
         return Result("No capacity data found.")
-    grand = sum(float(r["total"] or 0) for r in rows)
-    lines = ["Capacity by vendor (used of total, share of fleet capacity):"]
+    by: Dict[str, Dict[str, float]] = {}
     for r in rows:
-        total, used = float(r["total"] or 0), float(r["used"] or 0)
-        lines.append(f"• {_vname(r['vendor'])}: {_tb(used)} of {_tb(total)} ({used / total * 100 if total else 0:.1f}% used) "
-                     f"across {r['arrays']} arrays, {total / grand * 100 if grand else 0:.1f}% of capacity")
-    return Result("\n".join(lines), len(rows))
+        b = by.setdefault(r["vendor"], {"arrays": 0, "total": 0.0, "used": 0.0})
+        b["arrays"] += 1
+        b["total"] += r["total"]
+        b["used"] += r["used"]
+    grand = sum(b["total"] for b in by.values())
+    lines = ["Capacity by vendor (used of total, share of fleet capacity):"]
+    for vendor, b in sorted(by.items(), key=lambda kv: -kv[1]["total"]):
+        total, used = b["total"], b["used"]
+        lines.append(f"• {_vname(vendor)}: {_tb(used)} of {_tb(total)} ({used / total * 100 if total else 0:.1f}% used) "
+                     f"across {b['arrays']} arrays, {total / grand * 100 if grand else 0:.1f}% of capacity")
+    note = _eol_note(rows)
+    if note:
+        lines.append(note.strip())
+    return Result("\n".join(lines), len(by))
 
 
 def _peak_iops(p: Params) -> Result:

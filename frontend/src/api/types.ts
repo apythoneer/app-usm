@@ -113,6 +113,11 @@ export interface FleetStats {
   effective_usable_tb?: number | null       // usable less the capacity reserve
   effective_utilization_pct?: number | null // used / effective usable — what the UI shows
   capacity_reserve_pct?: number
+  // end-of-life arrays count used only in the totals above (backend array_lifecycle)
+  vendor_capacity_tb?: number       // usable before that rule
+  eol_arrays?: number
+  eol_excluded_tb?: number          // their free space left out of total_capacity_tb
+  eol_array_names?: string[]
   total_iops?: number
   avg_read_latency_us?: number | null
   avg_write_latency_us?: number | null
@@ -296,10 +301,15 @@ export interface ManagedArray {
   maint_end_date?: string
   mgmt_ip?: string
   monitoring_status?: string
+  phase_out?: boolean               // "Phasing out": totals count used only
+  eol?: EolReason | null            // resulting end-of-life reason
   dim_sync_at?: string
   created_at?: string
   updated_at?: string
 }
+
+/** Why an array is end-of-life: on-prem past EOSL, or marked "Phasing out". */
+export type EolReason = 'eosl' | 'phase_out'
 
 export interface ManagedArrayCreate {
   array_name: string
@@ -335,6 +345,9 @@ export interface CapacityBucket {
   effective_usable_tb?: number         // usable less the capacity reserve
   effective_free_tb?: number
   effective_utilization_pct?: number   // used / effective usable — may exceed 100
+  eol_arrays?: number                  // end-of-life arrays here (count used only)
+  eol_excluded_tb?: number             // their free space left out of usable_tb
+  eol_used_tb?: number                 // their used capacity (inside usable_tb, no reserve)
 }
 
 export interface VendorBucket extends CapacityBucket { vendor: string }
@@ -347,6 +360,7 @@ export interface CapacityBreakdown {
     never_collected_arrays?: number
     freshness_hours?: number
     capacity_reserve_pct?: number
+    eol_array_names?: string[]
   }
   by_vendor: VendorBucket[]
   by_cloud: CloudBucket[]
@@ -446,6 +460,8 @@ export interface DailyTrendProjection {
   effective_headroom_tb?: number
   effective_days_to_full?: number | null
   effective_projected_full_date?: string | null
+  eol_excluded_tb?: number   // end-of-life arrays' free space left out of usable_tb
+  eol_used_tb?: number
 }
 
 export interface DailyTrendResponse {
@@ -475,6 +491,7 @@ export interface CapacityHistoryArray {
   vendor: string
   group: string
   model: string
+  eol?: EolReason | null   // its points carry total_tb = used_tb (totals count used only)
 }
 export interface CapacityHistoryPoint {
   d: string        // YYYY-MM-DD
@@ -561,7 +578,10 @@ export interface FleetArray {
   cap_total: number
   cap_used: number
   used_pct: number | null
-  cap_effective?: number             // bytes: usable less the capacity reserve
+  cap_effective?: number             // bytes: counted usable less the reserve (EOL: = used)
+  cap_counted?: number               // bytes this array adds to capacity totals (EOL: used)
+  eol?: EolReason | null
+  eosl_date?: string | null
   effective_util_pct?: number | null // used / effective usable — may exceed 100
   dr: number | null
   alerts: number

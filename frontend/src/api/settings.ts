@@ -41,7 +41,7 @@ export const managedArraysApi = {
   add: (data: ManagedArrayCreate) =>
     apiClient.post<ManagedArray>('/arrays/managed', data).then((r) => r.data),
 
-  update: (name: string, data: { vendor?: string; group_label?: string; cred_key?: string; enabled?: boolean; array_fqdn?: string; mgmt_ip?: string; monitoring_status?: string }) =>
+  update: (name: string, data: { vendor?: string; group_label?: string; cred_key?: string; enabled?: boolean; array_fqdn?: string; mgmt_ip?: string; monitoring_status?: string; phase_out?: boolean }) =>
     apiClient.put<ManagedArray>(`/arrays/managed/${encodeURIComponent(name)}`, data).then((r) => r.data),
 
   remove: (name: string) =>

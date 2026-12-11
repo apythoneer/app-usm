@@ -51,7 +51,7 @@ settings = get_settings()
 
 # SQL Server BIT columns (USM schema) -> boolean in Postgres. T-SQL treats them as
 # 0/1; Postgres needs TRUE/FALSE. Re-check when a BIT column is added.
-BIT_COLUMNS = frozenset({"active", "enabled", "resolved", "suppressed", "replication_enabled"})
+BIT_COLUMNS = frozenset({"active", "enabled", "resolved", "suppressed", "replication_enabled", "phase_out"})
 
 _PH = "__orbits_param__"
 _UTC_FUNCS = {"GETDATE", "SYSUTCDATETIME", "GETUTCDATE", "SYSDATETIME", "CURRENT_TIMESTAMP"}
