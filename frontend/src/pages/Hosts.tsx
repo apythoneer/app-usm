@@ -6,7 +6,7 @@ import Pagination from '@/components/common/Pagination'
 import VendorBadge from '@/components/common/VendorBadge'
 import { arraysApi } from '@/api/arrays'
 import { hostsApi } from '@/api/hosts'
-import type { ArraySummary, Host } from '@/api/types'
+import type { ArraySummary, Host, CmdbProfile } from '@/api/types'
 
 const PAGE_SIZE = 50
 
@@ -36,6 +36,68 @@ function SortHeader({ label, field, sortBy, sortDir, onSort, align = 'left' }: {
   )
 }
 
+// ── CMDB context ──────────────────────────────────────────────────────────────
+
+function CmdbFlags({ p }: { p: { sox?: boolean; bia?: boolean; critical?: boolean } }) {
+  const f = [p.sox && 'SOX', p.bia && 'BIA', p.critical && 'Critical'].filter(Boolean) as string[]
+  return (
+    <>
+      {f.map((x) => (
+        <span key={x} className="ml-1 text-[10px] font-semibold px-1 py-px rounded border border-amber-500/40 text-amber-300 bg-amber-500/10">{x}</span>
+      ))}
+    </>
+  )
+}
+
+function EnvBadge({ env }: { env?: string | null }) {
+  if (!env) return <span className="text-gray-600">—</span>
+  const prod = env === 'PRODUCTION'
+  return (
+    <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${prod
+      ? 'border-blue-500/40 text-blue-300 bg-blue-500/10' : 'border-gray-600 text-gray-300 bg-gray-800'}`}>{env}</span>
+  )
+}
+
+function initiators(h: Host): string {
+  const n = (v?: string) => (v ? v.split(',').filter((x) => x.trim()).length : 0)
+  const parts = [n(h.wwn) && `FC ${n(h.wwn)}`, n(h.iqn) && `iSCSI ${n(h.iqn)}`, n(h.nqn) && `NVMe ${n(h.nqn)}`].filter(Boolean)
+  return parts.length ? parts.join(' · ') : '—'
+}
+
+function CmdbSection({ p }: { p?: CmdbProfile | null }) {
+  if (p === undefined) return null
+  return (
+    <div className="bg-gray-800 rounded-lg p-3">
+      <h4 className="text-xs text-gray-500 uppercase tracking-wide mb-2">CMDB</h4>
+      {p === null ? (
+        <p className="text-xs text-gray-500">No CMDB record matches this host name.</p>
+      ) : (
+        <>
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm">
+            <dt className="text-gray-500">Server</dt><dd className="text-gray-200 font-mono text-xs">{p.cmdb_name || '—'}<CmdbFlags p={p} /></dd>
+            <dt className="text-gray-500">Environment</dt><dd><EnvBadge env={p.environment} /></dd>
+            <dt className="text-gray-500">Owner team</dt><dd className="text-gray-200">{p.support_group || '—'}</dd>
+            <dt className="text-gray-500">Type</dt><dd className="text-gray-200">{[p.physical_virtual, p.server_function].filter(Boolean).join(' · ') || '—'}</dd>
+            <dt className="text-gray-500">OS</dt><dd className="text-gray-200 text-xs">{p.os || '—'}</dd>
+            {p.sox_in_scope && <><dt className="text-gray-500">SOX audit</dt><dd className="text-amber-300 text-xs">In scope (ASR)</dd></>}
+          </dl>
+          <h5 className="text-xs text-gray-500 mt-3 mb-1">Applications ({p.apps.length})</h5>
+          {p.apps.length === 0 ? <p className="text-xs text-gray-600">None linked</p> : (
+            <ul className="space-y-1">
+              {p.apps.map((a) => (
+                <li key={a.acronym} className="text-xs text-gray-300">
+                  <span className="font-medium text-gray-200">{a.acronym}</span><CmdbFlags p={a} />
+                  <span className="text-gray-500"> · {a.name}{a.tier ? ` · ${a.tier}` : ''}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 // ── Host detail modal ─────────────────────────────────────────────────────────
 
 function HostModal({ host, onClose }: { host: Host; onClose: () => void }) {
@@ -48,6 +110,12 @@ function HostModal({ host, onClose }: { host: Host; onClose: () => void }) {
       `IQN: ${host.iqn || 'None'}`,
       `WWN: ${host.wwn || 'None'}`,
       `NQN: ${host.nqn || 'None'}`,
+      ...(host.cmdb ? [
+        `CMDB server: ${host.cmdb.cmdb_name || 'None'}`,
+        `Environment: ${host.cmdb.environment || 'None'}`,
+        `Owner team: ${host.cmdb.support_group || 'None'}`,
+        `Applications: ${host.cmdb.apps.map((a) => a.acronym).join(', ') || 'None'}`,
+      ] : []),
       '',
       `Volumes (${(host.volumes ?? []).length}):`,
       ...(host.volumes ?? []).map((v) => `  - ${v}`),
@@ -106,6 +174,8 @@ function HostModal({ host, onClose }: { host: Host; onClose: () => void }) {
               ))
             )}
           </div>
+
+          <CmdbSection p={host.cmdb} />
 
           {/* Connection details */}
           <div className="bg-gray-800 rounded-lg p-3">
@@ -177,6 +247,7 @@ export default function Hosts() {
 
   const hosts = result?.data ?? []
   const total = result?.total ?? 0
+  const cmdbOff = result != null && result.cmdb_available === false
 
   return (
     <div className="space-y-4">
@@ -235,8 +306,10 @@ export default function Hosts() {
                   <SortHeader label="Array" field="array_name" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
                   <SortHeader label="Vendor" field="vendor" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
                   <SortHeader label="Host Group" field="host_group" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
-                  <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">iSCSI IQN</th>
-                  <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">FC WWN</th>
+                  <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide" title="CMDB environment of the server behind this host">Environment</th>
+                  <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide" title="Applications linked to the server in the CMDB">Application</th>
+                  <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide" title="Owning support team in the CMDB">Owner team</th>
+                  <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide" title="FC WWNs, iSCSI IQNs and NVMe NQNs registered on the array (full list in the host details)">Initiators</th>
                   <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">Volumes</th>
                 </tr>
               </thead>
@@ -253,14 +326,27 @@ export default function Hosts() {
                       <VendorBadge vendor={h.vendor} />
                     </td>
                     <td className="px-4 py-2 text-xs text-gray-400">{h.host_group || '—'}</td>
-                    <td className="px-4 py-2 text-xs text-gray-500 font-mono truncate max-w-[180px]">{h.iqn || '—'}</td>
-                    <td className="px-4 py-2 text-xs text-gray-500 font-mono truncate max-w-[180px]">{h.wwn || '—'}</td>
+                    <td className="px-4 py-2 text-xs"><EnvBadge env={h.cmdb?.environment} /></td>
+                    <td className="px-4 py-2 text-xs text-gray-300 whitespace-nowrap"
+                        title={h.cmdb?.apps.map((a) => `${a.acronym}: ${a.name}`).join('\n') || undefined}>
+                      {h.cmdb?.apps.length
+                        ? <>{h.cmdb.apps.slice(0, 2).map((a) => a.acronym).join(', ')}{h.cmdb.apps.length > 2 && <span className="text-gray-500"> +{h.cmdb.apps.length - 2}</span>}</>
+                        : <span className="text-gray-600">—</span>}
+                      {h.cmdb && <CmdbFlags p={h.cmdb} />}
+                    </td>
+                    <td className="px-4 py-2 text-xs text-gray-400 whitespace-nowrap">{h.cmdb?.support_group || '—'}</td>
+                    <td className="px-4 py-2 text-xs text-gray-500 whitespace-nowrap" title={[h.wwn && `WWN ${h.wwn}`, h.iqn && `IQN ${h.iqn}`, h.nqn && `NQN ${h.nqn}`].filter(Boolean).join('\n') || undefined}>{initiators(h)}</td>
                     <td className="px-4 py-2 text-right text-gray-400 text-xs">{(h.volumes ?? []).length}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
             <Pagination total={total} offset={offset} limit={PAGE_SIZE} onChange={setOffset} />
+            <p className="text-[11px] text-gray-600 mt-2">
+              {cmdbOff
+                ? 'Environment, application and owner team come from the CMDB, which is not available right now.'
+                : 'Environment, application and owner team come from the CMDB, matched by host name (about 90% of non-ESX hosts match).'}
+            </p>
           </>
         )}
       </div>

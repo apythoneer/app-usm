@@ -12,9 +12,11 @@ run as native Postgres (no T-SQL translation). The `*_gb` size columns hold BYTE
 despite their names (confirmed with the pipeline owner) — the UI scales them.
 
 Endpoints:
-  GET /backup/jobs    KPIs, status / workload breakdowns, dedupe trend and the
-                      newest job rows for a window + optional client/status filter
-  GET /backup/status  pipeline freshness: last run, last loaded row
+  GET /backup/jobs      KPIs, status / workload breakdowns, dedupe trend and the
+                        newest job rows for a window + optional client/status filter
+  GET /backup/status    pipeline freshness: last run, last loaded row
+  GET /backup/coverage  are the servers behind ORBITS's array hosts backed up?
+                        (array hosts -> CMDB server -> Commvault client)
 """
 
 import threading
@@ -26,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 
+from app.core.config import get_settings
 from app.core.timefmt import iso_utc
 from app.db.session import get_db_cursor, is_postgres
 
@@ -198,3 +201,142 @@ async def backup_status():
         return await run_in_threadpool(_cached, ("status",), _query_status)
     except Exception as e:
         raise HTTPException(502, f"Backup status query failed: {type(e).__name__}: {str(e)[:200]}")
+
+
+# ── Coverage ─────────────────────────────────────────────────────────────────
+# Which servers that use ORBITS-monitored storage are (not) being backed up:
+#   orbits hosts_cache.host_name -> CMDB server (app.services.cmdb.host_keys)
+#   -> Commvault client (cvlt_backupjobsummary.client_name, first dot-part).
+# Status per server, for a "backed up within N days" window:
+#   protected      a clean job (Completed / with warnings / Committed) in the window
+#   at_risk        jobs exist but none clean in the window (failed, errors, partial)
+#   not_backed_up  no Commvault job at all since the job data starts
+# Hypervisors (ESX) are left out: their VMs are protected, not the host.
+# Matching is by name only, so cluster / VIP clients can show as false gaps.
+OK_STATUSES = ("Completed", "Completed with warnings", "Committed")
+COVERAGE_DAYS = (1, 3, 7, 14, 30)
+COVERAGE_CACHE_TTL_S = 600
+
+
+def _query_coverage(env: str, days: int) -> dict:
+    from app.services import cmdb
+
+    schema = get_settings().db_schema
+    with get_db_cursor() as cur:
+        cur.execute(f"SELECT host_name, array_name, vendor FROM {schema}.hosts_cache")
+        host_rows = cur.fetchall()
+
+    keys = {k for (h, _, _) in host_rows for k in cmdb.host_keys(h)}
+    profiles = cmdb.profiles(keys)
+
+    servers: Dict[str, dict] = {}
+    unmatched, hypervisors, env_counts = set(), set(), {}
+    for host_name, array_name, vendor in host_rows:
+        prof = cmdb.profile_for(host_name, profiles)
+        if cmdb.is_hypervisor(host_name, prof):
+            hypervisors.add(host_name)
+            continue
+        if not prof or not prof.get("cmdb_name"):
+            unmatched.add(host_name)
+            continue
+        key = prof["cmdb_name"].upper()
+        s = servers.get(key)
+        if s is None:
+            env_counts[prof.get("environment") or "Unknown"] = env_counts.get(prof.get("environment") or "Unknown", 0) + 1
+            s = servers[key] = {
+                "server": prof["cmdb_name"], "environment": prof.get("environment"),
+                "support_group": prof.get("support_group"), "physical_virtual": prof.get("physical_virtual"),
+                "os": prof.get("os"), "apps": [a["acronym"] for a in prof.get("apps", [])],
+                "sox": prof.get("sox", False), "bia": prof.get("bia", False), "critical": prof.get("critical", False),
+                "arrays": set(), "vendors": set(), "array_hosts": set(),
+            }
+        s["arrays"].add(array_name)
+        s["vendors"].add(vendor)
+        s["array_hosts"].add(host_name)
+
+    in_scope = {k: v for k, v in servers.items() if env == "ALL" or (v["environment"] or "") == env}
+
+    jobs: Dict[str, tuple] = {}
+    data_since = None
+    with get_db_cursor() as cur:
+        if in_scope:
+            cur.execute_native(
+                "SELECT upper(split_part(client_name, '.', 1)) AS k, "
+                "max(start_time) FILTER (WHERE job_status = ANY(%s)) AS last_ok, "
+                "max(start_time) AS last_job, "
+                "(array_agg(job_status ORDER BY start_time DESC))[1] AS last_status, "
+                "count(*) FILTER (WHERE start_time >= now() - make_interval(days => %s)) AS jobs_window, "
+                "count(*) FILTER (WHERE start_time >= now() - make_interval(days => %s) "
+                "                 AND job_status = 'Failed') AS failed_window "
+                f"FROM {JOBS_TABLE} WHERE upper(split_part(client_name, '.', 1)) = ANY(%s) GROUP BY 1",
+                (list(OK_STATUSES), days, days, list(in_scope)))
+            jobs = {r[0]: r[1:] for r in cur.fetchall()}
+        cur.execute_native(f"SELECT min(start_time) FROM {JOBS_TABLE}")
+        data_since = cur.fetchone()[0]
+
+    now = datetime.now(timezone.utc)
+    rows, summary = [], {"servers": 0, "protected": 0, "at_risk": 0, "not_backed_up": 0,
+                         "sox_gaps": 0, "critical_gaps": 0}
+    for key, s in in_scope.items():
+        last_ok, last_job, last_status, jobs_window, failed_window = jobs.get(key, (None, None, None, 0, 0))
+        if last_job is None:
+            status = "not_backed_up"
+        elif last_ok is not None and (now - last_ok).total_seconds() <= days * 86400:
+            status = "protected"
+        else:
+            status = "at_risk"
+        summary["servers"] += 1
+        summary[status] += 1
+        if status != "protected":
+            summary["sox_gaps"] += int(bool(s["sox"]))
+            summary["critical_gaps"] += int(bool(s["critical"] or s["bia"]))
+        rows.append({
+            **{k: v for k, v in s.items() if k not in ("arrays", "vendors", "array_hosts")},
+            "arrays": sorted(s["arrays"]), "vendors": sorted(s["vendors"]),
+            "array_hosts": sorted(s["array_hosts"])[:10],
+            "status": status,
+            "last_success": iso_utc(last_ok), "last_job": iso_utc(last_job), "last_job_status": last_status,
+            "jobs_window": int(jobs_window or 0), "failed_window": int(failed_window or 0),
+        })
+    order = {"not_backed_up": 0, "at_risk": 1, "protected": 2}
+    rows.sort(key=lambda r: (order[r["status"]], not r["sox"], not (r["critical"] or r["bia"]), r["server"]))
+    return {
+        "generated_at": iso_utc(now),
+        "environment": env,
+        "days": days,
+        "data_since": iso_utc(data_since),
+        "summary": {**summary, "array_hosts_not_in_cmdb": len(unmatched),
+                    "hypervisors_excluded": len(hypervisors)},
+        "environments": dict(sorted(env_counts.items(), key=lambda kv: -kv[1])),
+        "rows": rows,
+    }
+
+
+@router.get("/coverage")
+async def backup_coverage(
+    env: str = Query("PRODUCTION", description="CMDB environment (STATUS), or ALL"),
+    days: int = Query(7, description="Backed up within: 1, 3, 7, 14 or 30 days"),
+):
+    """Servers behind ORBITS array hosts, matched to the CMDB and to Commvault jobs."""
+    _require_postgres()
+    if days not in COVERAGE_DAYS:
+        raise HTTPException(422, f"days must be one of {', '.join(map(str, COVERAGE_DAYS))}")
+    env = (env or "PRODUCTION").strip().upper()[:40] or "PRODUCTION"
+    key = ("coverage", env, days)
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _cache.get(key)
+    if hit and now - hit[0] < COVERAGE_CACHE_TTL_S:
+        return hit[1]
+    try:
+        data = await run_in_threadpool(_query_coverage, env, days)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"Backup coverage query failed: {type(e).__name__}: {str(e)[:200]}")
+    with _cache_lock:
+        if len(_cache) > 64:
+            _cache.clear()
+        _cache[key] = (now, data)
+    return data
+

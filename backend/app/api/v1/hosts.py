@@ -3,16 +3,18 @@ Hosts API — host inventory across all arrays and vendors.
 """
 
 import json
+import logging
 from typing import List, Optional
 from fastapi import APIRouter, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from app.db.session import LIKE_ESCAPE, get_db_cursor, like_contains, like_escape, rows_to_dicts
+from app.db.session import LIKE_ESCAPE, get_db_cursor, is_postgres, like_contains, like_escape, rows_to_dicts
 from app.schemas.host import HostSchema, HostGroupSchema
 from app.core.config import get_settings
 from app.core.timefmt import iso_utc
 
+logger = logging.getLogger("usm.hosts")
 router = APIRouter(prefix="/hosts", tags=["hosts"])
 settings = get_settings()
 SCHEMA = settings.db_schema
@@ -89,12 +91,32 @@ async def list_hosts(
     sort_dir: str = Query(default="asc"),
 ):
     result = await run_in_threadpool(_fetch_hosts, array_name, search, vendor, limit, offset, sort_by, sort_dir)
+    data = [_row_to_host(r) for r in result["rows"]]
+    cmdb_available = await run_in_threadpool(_attach_cmdb, data)
     return {
         "total": result["total"],
         "limit": limit,
         "offset": offset,
-        "data": [_row_to_host(r) for r in result["rows"]],
+        "cmdb_available": cmdb_available,
+        "data": data,
     }
+
+
+def _attach_cmdb(hosts: List[dict]) -> bool:
+    """Add each host's CMDB profile (environment, owner team, apps, SOX/BIA) as
+    `cmdb` (None when not found). Only the hosts on this page are looked up.
+    False when the CMDB can't be read (not Postgres, or the lookup failed)."""
+    if not is_postgres():
+        return False
+    from app.services import cmdb
+    try:
+        profiles = cmdb.profiles({k for h in hosts for k in cmdb.host_keys(h["host_name"])})
+    except Exception as e:
+        logger.warning(f"CMDB lookup failed (hosts shown without it): {e}")
+        return False
+    for h in hosts:
+        h["cmdb"] = cmdb.profile_for(h["host_name"], profiles)
+    return True
 
 
 @router.get("/groups", response_model=List[HostGroupSchema])

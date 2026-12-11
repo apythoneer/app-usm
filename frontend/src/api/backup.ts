@@ -43,7 +43,56 @@ export interface BackupStatusResponse {
   schedule: string
 }
 
+export type CoverageStatus = 'protected' | 'at_risk' | 'not_backed_up'
+
+/** One CMDB server behind ORBITS array hosts, and its Commvault backup state. */
+export interface CoverageRow {
+  server: string
+  environment: string | null
+  support_group: string | null
+  physical_virtual: string | null
+  os: string | null
+  apps: string[]
+  sox: boolean
+  bia: boolean
+  critical: boolean
+  arrays: string[]
+  vendors: string[]
+  /** Host names on the arrays that resolve to this server (max 10) */
+  array_hosts: string[]
+  status: CoverageStatus
+  last_success: string | null
+  last_job: string | null
+  last_job_status: string | null
+  jobs_window: number
+  failed_window: number
+}
+
+export interface CoverageResponse {
+  generated_at: string
+  environment: string
+  days: number
+  /** Oldest Commvault job loaded: "no backup" means none since this time */
+  data_since: string | null
+  summary: {
+    servers: number
+    protected: number
+    at_risk: number
+    not_backed_up: number
+    sox_gaps: number
+    critical_gaps: number
+    array_hosts_not_in_cmdb: number
+    hypervisors_excluded: number
+  }
+  /** Servers per CMDB environment (all, before the environment filter) */
+  environments: Record<string, number>
+  rows: CoverageRow[]
+}
+
 export const backupApi = {
+  coverage: (params: { env: string; days: number }) =>
+    apiClient.get<CoverageResponse>('/backup/coverage', { params, timeout: 90_000 }).then((r) => r.data),
+
   jobs: (params: { window: number; client?: string; status?: string; limit?: number }) =>
     apiClient
       .get<BackupJobsResponse>('/backup/jobs', { params, timeout: 60_000 })
