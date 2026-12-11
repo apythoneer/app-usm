@@ -483,6 +483,82 @@ def _hosts_on_array(p: Params) -> Result:
     return Result(f"{p.array} has {len(rows)} host{'s' if len(rows) != 1 else ''}: {shown}{more}.", len(rows))
 
 
+_ENV_WORDS = (("PRODUCTION", r"prod|production"), ("TEST", r"test|testing|qa|uat"),
+              ("DEVELOPMENT", r"dev|development"), ("DECOM-SOAK", r"decom|decommission(?:ed|ing)?|soak"))
+_env_counts_cache: Dict[tuple, Tuple[float, dict]] = {}
+
+
+def _env_label(env: Optional[str]) -> str:
+    return (env or "(no environment)").replace("_", " ").title()
+
+
+def _env_counts(array: Optional[str], vendor: Optional[str]) -> dict:
+    """CMDB servers with storage on ORBITS arrays, counted once each by CMDB environment."""
+    hit = _env_counts_cache.get((array, vendor))
+    if hit and time.monotonic() - hit[0] < 600:
+        return hit[1]
+    from app.services import cmdb
+    where, args = [], []
+    if array:
+        where.append("array_name = ?"); args.append(array)
+    if vendor:
+        where.append("vendor = ?"); args.append(vendor)
+    rows = _rows(f"SELECT host_name FROM {SCHEMA}.hosts_cache WITH (NOLOCK)"
+                 f"{' WHERE ' + ' AND '.join(where) if where else ''}", tuple(args))
+    profiles = cmdb.profiles({k for r in rows for k in cmdb.host_keys(r["host_name"])})
+    servers: Dict[str, dict] = {}
+    unmatched = 0
+    for r in rows:
+        pr = cmdb.profile_for(r["host_name"], profiles)
+        if pr:
+            servers[pr["cmdb_name"]] = pr
+        else:
+            unmatched += 1
+    envs: Dict[str, List[int]] = {}   # env -> [servers, of which hypervisors]
+    for name, pr in servers.items():
+        e = envs.setdefault(pr.get("environment") or "", [0, 0])
+        e[0] += 1
+        e[1] += 1 if cmdb.is_hypervisor(name, pr) else 0
+    out = {"servers": len(servers), "host_entries": len(rows), "unmatched": unmatched, "envs": envs}
+    _env_counts_cache[(array, vendor)] = (time.monotonic(), out)
+    return out
+
+
+def _hosts_by_environment(p: Params) -> Result:
+    from app.db.session import is_postgres
+    if not is_postgres():
+        return Result("Host environments come from the CMDB, which this ORBITS instance can't read.")
+    c = _env_counts(p.array, p.vendor)
+    where = f" on {p.array}" if p.array else f" on{_scope(p)} arrays" if p.vendor else " in the fleet"
+    if not c["host_entries"]:
+        return Result(f"No hosts are recorded{where}.")
+    if not c["servers"]:
+        return Result(f"None of the {c['host_entries']:,} host entries{where} match a CMDB server, "
+                      f"so their environment is unknown.")
+    envs = sorted(c["envs"].items(), key=lambda kv: -kv[1][0])
+
+    def part(env: str, n: List[int]) -> str:
+        hyp = f" ({n[1]:,} of them ESX / VMware hypervisors)" if n[1] else ""
+        return f"{_env_label(env)} {n[0]:,}{hyp}"
+
+    found = [(m.start(), env) for env, pat in _ENV_WORDS
+             for m in [re.search(rf"\b(?:{pat})\b", p.text)] if m]
+    asked = [env for _, env in sorted(found)]          # in the order the question names them
+    lines = []
+    if len(asked) >= 2:
+        lines.append(" vs ".join(f"{_env_label(e)}: {c['envs'].get(e, [0])[0]:,}" for e in asked)
+                     + " servers, by CMDB environment.")
+    elif len(asked) == 1:
+        lines.append(f"{_env_label(asked[0])}: {c['envs'].get(asked[0], [0])[0]:,} servers, by CMDB environment.")
+    lines.append(f"The {c['servers']:,} CMDB servers with storage{where}, by environment: "
+                 + ", ".join(part(e, n) for e, n in envs) + ".")
+    if c["unmatched"]:
+        lines.append(f"Another {c['unmatched']:,} of the {c['host_entries']:,} host entries have no CMDB match, "
+                     f"so their environment is unknown.")
+    lines.append("Each server counts once even if it has storage on several arrays.")
+    return Result("\n".join(lines), len(envs))
+
+
 def _volumes_on_array(p: Params) -> Result:
     if not p.array:
         raise NeedsArray()
@@ -653,6 +729,13 @@ INTENTS: List[Intent] = [
            ("what hosts are on 2bja", "list hosts connected to array 09rw", "how many hosts does usodcpure07 have",
             "which servers are attached to this array"),
            _hosts_on_array, array_hint="what hosts are on 2bja"),
+    Intent("hosts_by_environment",
+           "How many hosts / servers are production, test, development or decom, by CMDB environment.",
+           ("how many production hosts do we have", "how many test servers vs production servers",
+            "hosts by environment", "count of dev and test hosts in the fleet",
+            "how many non-production servers use our storage", "break down hosts by prod test dev",
+            "what environments are the hosts on 2bja", "how many hosts are in decom soak"),
+           _hosts_by_environment, ttl=0),
     Intent("volumes_on_array", "Volumes on one named array, largest first.",
            ("what volumes are on 2bja", "largest volumes on array 09rw", "how many volumes does usodcpure07 have",
             "list luns on this array"),
@@ -817,8 +900,36 @@ def _apply_period_rule(question: str, r: "Route") -> "Route":
     return Route("other", r.how + "+period", r.score, r.candidates)
 
 
+_ENV_RX = re.compile(r"\b(prod|production|non-?prod(uction)?|test|testing|qa|uat|dev|development|decom\w*"
+                     r"|soak|environments?|envs?)\b")
+_HOSTISH_RX = re.compile(r"\b(hosts?|servers?|machines?|initiators?)\b")
+_COUNTISH_RX = re.compile(r"\b(how many|count|number of|split|break ?down|breakdown|by env\w*|vs|versus|compare"
+                          r"|totals?)\b")
+# Questions about something other than the environment split itself.
+_ENV_OFFTOPIC_RX = re.compile(r"\b(backups?|backed|wwns?|iqns?|nqns?|volumes?|luns?|capacity|latency|iops"
+                              r"|alerts?|snapshots?|owns?|owners?|who|apps?|applications?)\b")
+
+
+def _apply_env_rule(question: str, r: "Route") -> "Route":
+    """Host questions that name an environment (prod / test / dev / decom) belong to
+    hosts_by_environment, and only those: the embeddings alone put "how many dev
+    hosts are on 2bja" next to hosts_on_array, which would list every host."""
+    q = (question or "").lower()
+    env, host, off = _ENV_RX.search(q), _HOSTISH_RX.search(q), _ENV_OFFTOPIC_RX.search(q)
+    if r.intent == "hosts_by_environment":
+        if env and not off:
+            return r
+        logger.info("intent: hosts_by_environment without an environment word (or off topic) -> text-to-sql")
+        return Route("other", r.how + "+env", r.score, r.candidates)
+    if env and host and not off and (
+            r.intent == "hosts_on_array"
+            or (r.intent == "other" and "hosts_by_environment" in r.candidates and _COUNTISH_RX.search(q))):
+        return Route("hosts_by_environment", r.how + "+env", r.score, r.candidates)
+    return r
+
+
 def route(question: str, svc=None) -> Route:
-    return _apply_period_rule(question, _route(question, svc))
+    return _apply_env_rule(question, _apply_period_rule(question, _route(question, svc)))
 
 
 def _route(question: str, svc=None) -> Route:

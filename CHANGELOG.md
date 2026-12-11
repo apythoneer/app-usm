@@ -225,6 +225,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Chat: hosts by environment** (#148). "How many test hosts vs production?" used to go to
+  Text-to-SQL, which has no environment data, and failed after ~90 s. A new vetted intent,
+  `hosts_by_environment`, answers in seconds from the CMDB (same lookup as the Hosts page):
+  servers with storage on ORBITS arrays, counted once each by environment (Production,
+  Test, Development, Decom-Soak), with ESX hypervisors called out and hosts with no CMDB
+  match counted separately. Works fleet-wide, per array or per vendor; environments named
+  in the question are answered first. A keyword rule sends host questions that name an
+  environment here (not to `hosts_on_array`) and keeps other host questions (backups, WWNs,
+  volumes, owners) away from it. Routing eval: 66 cases, 49 right, **0 wrong**.
 - **Expiring soon, backup coverage and CMDB context from stormart** (#147). Three read-only
   views over data the storage-ops platform and the CMDB already load into `stormart`
   (Postgres only; on SQL Server they fall back or report "unavailable").
