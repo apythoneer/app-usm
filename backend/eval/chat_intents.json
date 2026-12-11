@@ -50,6 +50,11 @@
     {"q": "how long have the arrays been running", "expect": "uptime"},
     {"q": "how is 2bja doing", "expect": "array_summary"},
     {"q": "what's the health and utilization of 09rw", "expect": "array_summary"},
+    {"q": "can you tell me how many \"test\" hosts are there in the fleet vs how many \"production\"?", "expect": "hosts_by_environment"},
+    {"q": "how many of our servers are prod", "expect": "hosts_by_environment"},
+    {"q": "split the hosts by test, dev and production", "expect": "hosts_by_environment"},
+    {"q": "how many development hosts are on 2bja", "expect": "hosts_by_environment"},
+    {"q": "number of non-prod servers connected to our arrays", "expect": "hosts_by_environment"},
 
     {"q": "which applications use array 2bja", "expect": "other"},
     {"q": "what was the average read latency of pure arrays over the last 7 days", "expect": "other"},
@@ -60,6 +65,8 @@
     {"q": "which protection groups have replication disabled", "expect": "other"},
     {"q": "show me the WWN for host dbprod01", "expect": "other"},
     {"q": "what firmware version is 2bja running", "expect": "other"},
+    {"q": "which production servers are not backed up", "expect": "other"},
+    {"q": "how many hosts does 09rw have", "expect": "hosts_on_array"},
     {"q": "what's the weather in Denver", "expect": "other"}
   ]
 }
