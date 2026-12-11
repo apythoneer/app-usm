@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo, Fragment } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Filter, ChevronUp, ChevronDown, ChevronRight, Repeat, HelpCircle, X } from 'lucide-react'
+import { Filter, ChevronUp, ChevronDown, ChevronRight, Repeat, HelpCircle, X, CircleDot, CheckCircle2, Clock, AlertTriangle } from 'lucide-react'
 import ErrorState from '@/components/common/ErrorState'
 import Pagination from '@/components/common/Pagination'
 import VendorBadge from '@/components/common/VendorBadge'
 import { arraysApi } from '@/api/arrays'
 import { alertsApi } from '@/api/alerts'
+import { settingsApi } from '@/api/settings'
 import { severityBg } from '@/utils/formatters'
 import type { Alert, ArraySummary, Severity } from '@/api/types'
 import { fmtDateTime, parseUtc } from '@/utils/time'
@@ -62,9 +63,70 @@ function ddTooltip(a: Alert): string {
 function DatadogBadge({ alert }: { alert: Alert }) {
   const cls = 'inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-violet-500/15 text-violet-300 border-violet-500/30'
   return alert.datadog_event_url
-    ? <a href={alert.datadog_event_url} target="_blank" rel="noreferrer" title={ddTooltip(alert)}
-         onClick={(e) => e.stopPropagation()} className={`${cls} hover:bg-violet-500/25`}>Datadog</a>
+    ? <a href={alert.datadog_event_url} target="_blank" rel="noreferrer" title={`${ddTooltip(alert)} Opens the Datadog event.`}
+         onClick={(e) => e.stopPropagation()} className={`${cls} hover:bg-violet-500/25`}>Datadog ↗</a>
     : <span className={cls} title={ddTooltip(alert)}>Datadog</span>
+}
+
+// Paging history of one alert in its Datadog event: Open while the alert is active,
+// Recovering once it cleared but the 'ok' event hasn't gone out yet, Recovered after.
+function ddState(a: Alert) {
+  if (!a.resolved) return { label: 'Open', Icon: CircleDot, cls: 'text-amber-300' }
+  if (!a.datadog_resolved && a.datadog_notified) return { label: 'Recovering', Icon: Clock, cls: 'text-orange-300' }
+  return { label: 'Recovered', Icon: CheckCircle2, cls: 'text-green-400' }
+}
+
+// "Dec 10, 02:03 PM", and only the time for a recovery on the same day.
+function fmtRecovery(sent?: string | null, rec?: string | null): string {
+  const a = parseUtc(sent), b = parseUtc(rec)
+  if (a && b && a.toDateString() === b.toDateString()) return fmtDateTime(rec, { hour: '2-digit', minute: '2-digit' })
+  return fmtTs(rec)
+}
+
+function DatadogPagedCell({ alert }: { alert: Alert }) {
+  const st = ddState(alert)
+  const sent = alert.datadog_notified ? fmtTs(alert.datadog_notified) : ''
+  const rec = alert.datadog_resolved ? fmtRecovery(alert.datadog_notified, alert.datadog_resolved) : ''
+  return (
+    <div className="leading-tight whitespace-nowrap" title={`${ddTooltip(alert)} Times: sent → recovery sent.`}>
+      <div className="flex items-center gap-1.5">
+        <DatadogBadge alert={alert} />
+        <span className={`inline-flex items-center gap-1 text-[11px] font-medium ${st.cls}`}>
+          <st.Icon size={11} aria-hidden />{st.label}
+        </span>
+      </div>
+      {(sent || rec) && (
+        <div className="text-[10px] text-gray-500 tabular-nums mt-0.5">
+          {sent}{rec && <> → {rec}</>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Shown above the table while "Paged only" is on and the latest Datadog post failed.
+function DatadogSendBanner() {
+  const { data } = useQuery({
+    queryKey: ['datadog-paging'],
+    queryFn: () => settingsApi.getDatadogPaging(),
+    refetchInterval: 60_000,
+    staleTime: 30_000,
+  })
+  const err = data?.last_error
+  if (!data?.integration_configured || !err) return null
+  const errT = parseUtc(err.at)?.getTime() ?? 0
+  const okT = parseUtc(data.last_ok_at)?.getTime() ?? 0
+  if (errT < okT) return null
+  return (
+    <div role="alert" className="flex items-start gap-2 text-xs px-3 py-2 rounded-lg border bg-red-500/10 text-red-300 border-red-500/30">
+      <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+      <div>
+        <span className="font-medium text-red-200">Datadog send failed {fmtTs(err.at)}{err.action ? ` (${err.action})` : ''}: </span>
+        <span className="font-mono break-all">{err.detail}</span>
+        <span className="text-red-300/70"> · Failed pages and recoveries are retried each collection; see Settings → Datadog.</span>
+      </div>
+    </div>
+  )
 }
 
 // When does an alert open a ticket? Shown from the "?" on the Paged column.
@@ -179,6 +241,8 @@ function AlertDetail({ alert, colSpan }: { alert: Alert; colSpan: number }) {
           <DetailField label="Datadog" className="col-span-2" value={
             alert.datadog_paged
               ? <>
+                  <span className={`${ddState(alert).cls} font-medium`}>{ddState(alert).label}</span>
+                  {' · '}
                   <span className="text-violet-300">
                     {alert.datadog_notified ? `Sent ${fmtTs(alert.datadog_notified)}` : 'Sent'}
                     {alert.resolved && <span className="text-gray-400"> · {ddRecovery(alert)}</span>}
@@ -347,6 +411,7 @@ export default function Alerts() {
       </div>
 
       {showDdHelp && <DatadogHelp onClose={() => setShowDdHelp(false)} />}
+      {pagedOnly && <DatadogSendBanner />}
 
       {/* Table */}
       <div className="card">
@@ -429,7 +494,7 @@ export default function Alerts() {
                           </td>
                           <td className="px-3 py-2 text-xs">
                             {alert.datadog_paged
-                              ? <DatadogBadge alert={alert} />
+                              ? <DatadogPagedCell alert={alert} />
                               : <span className="text-gray-600">—</span>}
                           </td>
                         </tr>

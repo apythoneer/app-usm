@@ -51,6 +51,28 @@ export const managedArraysApi = {
     apiClient.post<ArrayVerifyResult>(`/arrays/managed/${encodeURIComponent(name)}/verify`).then((r) => r.data),
 }
 
+export interface DatadogSendError {
+  at: string | null
+  detail: string
+  /** e.g. "page for <array>", "recovery for <array>", "test event" */
+  action: string
+}
+
+export interface DatadogTestResult {
+  ok: boolean
+  /** false = never left ORBITS (Datadog off, no API key, not reachable) */
+  sent: boolean
+  http_status: number | null
+  detail: string
+  event_id: string
+  event_url: string
+  sent_at: string
+  title: string
+  tags: string[]
+  /** Datadog's response body, as returned */
+  response: unknown
+}
+
 export const settingsApi = {
   get: () => apiClient.get('/settings').then((r) => r.data),
 
@@ -70,10 +92,17 @@ export const settingsApi = {
       env: string
       events_url: string
       cred_key: string
+      /** When Datadog last accepted an event (collector page/recovery or a test). */
+      last_ok_at: string | null
+      /** The latest failed post: why, and what was being sent. */
+      last_error: DatadogSendError | null
     }>('/settings/datadog-paging').then((r) => r.data),
 
   validateDatadog: () =>
     apiClient.post<{ ok: boolean; detail: string }>('/settings/datadog-validate').then((r) => r.data),
+
+  sendDatadogTest: () =>
+    apiClient.post<DatadogTestResult>('/settings/datadog-test', undefined, { timeout: 30_000 }).then((r) => r.data),
 
   getDatadogScope: () =>
     apiClient.get<PagingScopeResponse>('/settings/datadog-scope').then((r) => r.data),

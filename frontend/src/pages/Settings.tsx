@@ -4,7 +4,8 @@ import { Check, X, RefreshCw, Play, Pause, RotateCw, Plus, Trash2, Zap, Pencil, 
 import toast from 'react-hot-toast'
 import { apiClient, apiErrorMessage } from '@/api/client'
 import { settingsApi, managedArraysApi } from '@/api/settings'
-import type { SeverityRule, MuteRule, PagingScope } from '@/api/settings'
+import type { SeverityRule, MuteRule, PagingScope, DatadogSendError, DatadogTestResult } from '@/api/settings'
+import { fmtDateTime, parseUtc } from '@/utils/time'
 import { severityBg } from '@/utils/formatters'
 import type { DBTableInfo, ManagedArray, ArrayVerifyResult, Vendor } from '@/api/types'
 import LogsTab from '@/pages/Logs'
@@ -87,6 +88,71 @@ function GeneralTab({ settings }: { settings: any }) {
   )
 }
 
+// ── Datadog delivery: last outcome + test event ───────────────────────────────
+
+const ddTime = (v?: string | null) => (v ? fmtDateTime(v) : '—')
+
+// The latest post outcome, from whichever process sent it (collectors page and
+// recover; Settings sends test events). An error newer than the last success is
+// current; an older one is shown muted as history.
+function DatadogDelivery({ lastOk, lastError }: { lastOk: string | null; lastError: DatadogSendError | null }) {
+  const okT = parseUtc(lastOk)?.getTime() ?? 0
+  const errT = parseUtc(lastError?.at)?.getTime() ?? 0
+  if (lastError && errT >= okT) {
+    return (
+      <div role="alert" className="flex gap-2 text-xs px-3 py-2 rounded-lg border bg-red-500/10 text-red-300 border-red-500/30">
+        <X size={14} className="mt-0.5 shrink-0" />
+        <div>
+          <p className="font-medium text-red-200">Last Datadog send failed {ddTime(lastError.at)}{lastError.action ? ` (${lastError.action})` : ''}</p>
+          <p className="font-mono break-all">{lastError.detail}</p>
+          <p className="text-red-300/70 mt-0.5">
+            {lastOk ? `Last accepted event: ${ddTime(lastOk)}.` : 'No event has been accepted yet.'} Failed pages and recoveries are retried each collection.
+          </p>
+        </div>
+      </div>
+    )
+  }
+  if (!lastOk && !lastError) return <p className="text-xs text-gray-600">No event sent to Datadog yet.</p>
+  return (
+    <div className="text-xs text-gray-500 space-y-0.5">
+      <p className="flex items-center gap-1.5"><Check size={12} className="text-green-400" />Last event accepted by Datadog {ddTime(lastOk)}</p>
+      {lastError && (
+        <p className="text-gray-600">Earlier error {ddTime(lastError.at)}{lastError.action ? ` (${lastError.action})` : ''}: <span className="font-mono">{lastError.detail}</span></p>
+      )}
+    </div>
+  )
+}
+
+function DatadogTestPanel({ r }: { r: DatadogTestResult }) {
+  const [showBody, setShowBody] = useState(false)
+  const body = r.response == null ? '' : typeof r.response === 'string' ? r.response : JSON.stringify(r.response, null, 2)
+  return (
+    <div role="status" className={`text-xs rounded-lg border px-3 py-2 space-y-1 ${
+      r.ok ? 'bg-green-500/10 border-green-500/30' : 'bg-red-500/10 border-red-500/30'}`}>
+      <p className={`flex items-center gap-1.5 font-medium ${r.ok ? 'text-green-300' : 'text-red-200'}`}>
+        {r.ok ? <Check size={14} /> : <X size={14} />}
+        {r.ok ? 'Test event accepted by Datadog' : r.sent ? 'Datadog rejected the test event' : 'Test event not sent'}
+        {r.http_status != null && <span className="font-mono font-normal text-gray-400">HTTP {r.http_status}</span>}
+      </p>
+      <p className={r.ok ? 'text-gray-300' : 'text-red-300 font-mono break-all'}>{r.detail}</p>
+      {r.sent && (
+        <p className="text-gray-500">
+          "{r.title}" · {ddTime(r.sent_at)} · tags <span className="font-mono">{r.tags.join(' ')}</span>
+          {r.event_url && <>{' · '}<a href={r.event_url} target="_blank" rel="noreferrer" className="text-violet-300 hover:underline">open in Datadog ↗</a></>}
+        </p>
+      )}
+      {body && (
+        <div>
+          <button onClick={() => setShowBody((v) => !v)} className="text-gray-400 hover:text-gray-200 underline-offset-2 hover:underline">
+            {showBody ? 'Hide' : 'Show'} Datadog response
+          </button>
+          {showBody && <pre className="mt-1 max-h-48 overflow-auto bg-gray-950/60 rounded p-2 text-[11px] text-gray-300 whitespace-pre-wrap break-all">{body}</pre>}
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ── Datadog paging switch ─────────────────────────────────────────────────────
 
 function DatadogPagingCard() {
@@ -108,6 +174,17 @@ function DatadogPagingCard() {
     onMutate: () => setCheck(null),
     onSuccess: (r) => setCheck(r),
     onError: (e) => setCheck({ ok: false, detail: apiErrorMessage(e, 'Check failed') }),
+  })
+
+  const [test, setTest] = useState<DatadogTestResult | null>(null)
+  const { mutate: sendTest, isPending: testing } = useMutation({
+    mutationFn: () => settingsApi.sendDatadogTest(),
+    onMutate: () => setTest(null),
+    onSuccess: (r) => { setTest(r); qc.invalidateQueries({ queryKey: ['datadog-paging'] }) },
+    onError: (e) => setTest({
+      ok: false, sent: false, http_status: null, detail: apiErrorMessage(e, 'Request to ORBITS failed'),
+      event_id: '', event_url: '', sent_at: '', title: '', tags: [], response: null,
+    }),
   })
 
   const configured = data?.integration_configured
@@ -155,7 +232,9 @@ function DatadogPagingCard() {
         </div>
       )}
 
-      <div className="flex items-center gap-3 pt-1">
+      {!isLoading && configured && <DatadogDelivery lastOk={data?.last_ok_at ?? null} lastError={data?.last_error ?? null} />}
+
+      <div className="flex flex-wrap items-center gap-3 pt-1">
         <button
           onClick={() => validate()}
           disabled={validating}
@@ -164,8 +243,17 @@ function DatadogPagingCard() {
         >
           {validating ? 'Checking…' : 'Validate API key'}
         </button>
+        <button
+          onClick={() => sendTest()}
+          disabled={testing}
+          className="px-3 py-1.5 text-xs bg-gray-700 hover:bg-gray-600 text-gray-200 rounded-lg disabled:opacity-50"
+          title="Sends one event titled [TEST], tagged test:true, with status OK, so it opens no work item or ServiceNow incident. Works whether paging is on or off."
+        >
+          {testing ? 'Sending…' : 'Send test event'}
+        </button>
         {check && <Toast msg={check.detail} ok={check.ok} />}
       </div>
+      {test && <DatadogTestPanel r={test} />}
     </div>
   )
 }
