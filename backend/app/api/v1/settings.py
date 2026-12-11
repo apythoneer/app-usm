@@ -194,6 +194,15 @@ async def get_datadog_paging():
     raw = await run_in_threadpool(_db_get_setting, "datadog_paging_enabled")
     since = await run_in_threadpool(_db_get_setting, "datadog_paging_since")
     runtime_enabled = _runtime_paging_enabled(raw)
+    last_ok = await run_in_threadpool(_db_get_setting, "datadog_last_ok")
+    last_error = None
+    raw_err = await run_in_threadpool(_db_get_setting, "datadog_last_error")
+    if raw_err:
+        import json
+        try:
+            last_error = json.loads(raw_err)
+        except ValueError:
+            last_error = {"at": None, "detail": str(raw_err)[:300], "action": ""}
     return {
         # env master — whether the integration is configured at all (key present)
         "integration_configured": s.datadog_enabled,
@@ -206,6 +215,10 @@ async def get_datadog_paging():
         "env": s.datadog_env,
         "events_url": s.datadog_events_url,
         "cred_key": s.datadog_cred_key,
+        # Outcome of the latest event post, from whichever process sent it
+        # (collectors page; this API sends test events). Shown in the UI.
+        "last_ok_at": last_ok,
+        "last_error": last_error,
     }
 
 
@@ -331,6 +344,16 @@ async def validate_datadog():
     """Check the Datadog API key with Datadog. Sends no event."""
     from app.services.notification import validate_datadog_key
     return await run_in_threadpool(validate_datadog_key)
+
+
+@router.post("/datadog-test")
+async def send_datadog_test():
+    """Send one clearly labelled test event to Datadog and return what it answered.
+    The event has status OK, so it opens no work item or ServiceNow incident."""
+    from app.services.notification import send_datadog_test_event
+    result = await run_in_threadpool(send_datadog_test_event)
+    logger.info(f"Datadog test event: {result['detail']}")
+    return result
 
 
 @router.get("/severity-overrides")

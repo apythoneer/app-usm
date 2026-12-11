@@ -270,6 +270,143 @@ def _datadog_api_key() -> str:
         return ""
 
 
+# ── Datadog send outcome, visible in the UI ─────────────────────────────────
+# Events are posted from the collector process, so a failure used to live only in
+# its log. The outcome of the latest post is kept in app_settings
+# ('datadog_last_ok' = time of the last accepted event, 'datadog_last_error' =
+# JSON {at, detail, action}) and shown in Settings -> Datadog and on the Alerts
+# page. Writes are throttled: on a change of outcome or detail, else every 10 min.
+_DD_RECORD_EVERY_S = 600
+_dd_recorded: dict = {"key": None, "ts": 0.0}
+
+
+def _set_app_setting(key: str, value: str) -> None:
+    from app.db.session import get_db_cursor
+    schema = settings.db_schema
+    with get_db_cursor() as cur:
+        cur.execute(
+            f"UPDATE {schema}.app_settings SET setting_value=?, updated_at=GETDATE() WHERE setting_key=?",
+            (value, key),
+        )
+        if not cur.rowcount:
+            cur.execute(f"INSERT INTO {schema}.app_settings (setting_key, setting_value) VALUES (?, ?)",
+                        (key, value))
+
+
+def record_datadog_outcome(ok: bool, detail: str = "", action: str = "") -> None:
+    """Remember the latest Datadog post outcome for the UI. Never raises."""
+    marker = ("ok",) if ok else ("error", detail, action)
+    now = time.monotonic()
+    if _dd_recorded["key"] == marker and now - _dd_recorded["ts"] < _DD_RECORD_EVERY_S:
+        return
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        if ok:
+            _set_app_setting("datadog_last_ok", at)
+        else:
+            _set_app_setting("datadog_last_error",
+                             json.dumps({"at": at, "detail": detail[:300], "action": action}))
+        _dd_recorded.update(key=marker, ts=now)
+    except Exception as e:
+        logger_dd.warning(f"could not record the Datadog send outcome (non-fatal): {e}")
+
+
+def _dd_http_failure(resp) -> str:
+    """A non-2xx intake response -> a readable reason, with Datadog's own message."""
+    code = resp.status_code
+    hint = {400: "Datadog rejected the event", 401: "API key rejected", 403: "API key not allowed",
+            408: "Datadog timed out", 413: "event too large", 429: "rate limited by Datadog"}.get(
+        code, "Datadog server error" if code >= 500 else "unexpected response")
+    said = ""
+    try:
+        errs = (resp.json() or {}).get("errors")
+        if errs:
+            said = "; ".join(e if isinstance(e, str) else (e.get("detail") or e.get("title") or str(e))
+                             for e in errs)[:200]
+    except Exception:
+        said = (resp.text or "").strip()[:200]
+    return f"HTTP {code}: {hint}" + (f" ({said})" if said else "")
+
+
+def _dd_response_body(resp):
+    try:
+        return resp.json()
+    except Exception:
+        return (resp.text or "")[:1000]
+
+
+def _post_event_payload(payload: dict, action: str) -> dict:
+    """POST one event to the v2 intake. Never raises, never returns the API key.
+
+    Returns {ok, http_status, detail, id, uid, url, response}; records the outcome
+    for the UI (record_datadog_outcome)."""
+    out = {"ok": False, "http_status": None, "detail": "", "id": "", "uid": "", "url": "", "response": None}
+    api_key = _datadog_api_key()
+    if not api_key:
+        out["detail"] = (f"No API key: KeePass entry '{settings.datadog_cred_key}' not found or empty, "
+                         f"and DATADOG_API_KEY is not set")
+        logger_dd.warning(f"Datadog {action} not sent: {out['detail']}")
+        record_datadog_outcome(False, out["detail"], action)
+        return out
+    host = (settings.datadog_events_url.split("/") + ["", "", ""])[2]
+    try:
+        resp = requests.post(
+            settings.datadog_events_url,
+            headers={"Content-Type": "application/json", "DD-API-KEY": api_key},
+            data=json.dumps(payload),
+            timeout=10,
+        )
+    except Exception as e:
+        from app.collectors.base import describe_request_error
+        out["detail"] = "Datadog not reachable: " + describe_request_error(e, host)
+        logger_dd.error(f"Datadog {action} failed: {out['detail']}")
+        record_datadog_outcome(False, out["detail"], action)
+        return out
+
+    out["http_status"] = resp.status_code
+    out["response"] = _dd_response_body(resp)
+    if not 200 <= resp.status_code < 300:
+        out["detail"] = _dd_http_failure(resp)
+        logger_dd.error(f"Datadog {action} failed: {out['detail']}")
+        record_datadog_outcome(False, out["detail"], action)
+        return out
+
+    # Capture the event's numeric id, uid and deep-link so the alert can be traced
+    # back. Datadog events are append-only (no PATCH), so this is the only handle.
+    try:
+        j = out["response"] if isinstance(out["response"], dict) else {}
+        data = j.get("data", {}) or {}
+        evt = ((data.get("attributes", {}) or {}).get("attributes", {}) or {}).get("evt", {}) or {}
+        out["uid"] = evt.get("uid") or ""
+        out["id"] = str(evt.get("id") or "")
+        out["url"] = ((j.get("links", {}) or {}).get("self")) or (
+            f"{_dd_ui_base()}/event/event?uid={out['uid']}" if out["uid"] else "")
+    except Exception:
+        pass
+    out["ok"] = True
+    out["detail"] = f"Accepted by Datadog (HTTP {resp.status_code})"
+    record_datadog_outcome(True)
+    return out
+
+
+def _event_payload(title: str, message: str, host: str, agg_key: str, tags: list,
+                   status: str, priority: str) -> dict:
+    return {
+        "data": {
+            "type": "event",
+            "attributes": {
+                "category": "alert",
+                "title": title[:500],
+                "message": message,
+                "host": host,
+                "aggregation_key": agg_key[:100],
+                "tags": tags,
+                "attributes": {"status": status, "priority": priority},
+            }
+        }
+    }
+
+
 def post_datadog_event(
     title: str,
     message: str,
@@ -286,49 +423,39 @@ def post_datadog_event(
     """
     if not settings.datadog_enabled:
         return None
-    api_key = _datadog_api_key()
-    if not api_key:
-        logger_dd.warning("Datadog enabled but no API key resolved — skipping event")
-        return None
+    action = "recovery" if status == "ok" else "page"
+    r = _post_event_payload(_event_payload(title, message, host, agg_key, tags, status, priority),
+                            f"{action} for {host}")
+    return {"id": r["id"], "uid": r["uid"], "url": r["url"]} if r["ok"] else None
 
-    payload = {
-        "data": {
-            "type": "event",
-            "attributes": {
-                "category": "alert",
-                "title": title[:500],
-                "message": message,
-                "host": host,
-                "aggregation_key": agg_key[:100],
-                "tags": tags,
-                "attributes": {"status": status, "priority": priority},
-            }
-        }
-    }
-    try:
-        resp = requests.post(
-            settings.datadog_events_url,
-            headers={"Content-Type": "application/json", "DD-API-KEY": api_key},
-            data=json.dumps(payload),
-            timeout=10,
-        )
-        resp.raise_for_status()
-        # Capture the event's numeric id, uid, and deep-link so the alert can be
-        # traced back. Datadog events are append-only (no PATCH), so this is the
-        # only handle we get. Returns a dict on 2xx even if the body can't be
-        # parsed (so callers still see success), None only on transport failure.
-        try:
-            j = resp.json() or {}
-            data = j.get("data", {}) or {}
-            evt = ((data.get("attributes", {}) or {}).get("attributes", {}) or {}).get("evt", {}) or {}
-            uid = evt.get("uid") or ""
-            url = ((j.get("links", {}) or {}).get("self")) or (f"{_dd_ui_base()}/event/event?uid={uid}" if uid else "")
-            return {"id": str(evt.get("id") or ""), "uid": uid, "url": url}
-        except Exception:
-            return {"id": "", "uid": "", "url": ""}
-    except Exception as e:
-        logger_dd.error(f"Datadog POST failed ({status}) for {host}: {e}")
-        return None
+
+def send_datadog_test_event() -> dict:
+    """Post one clearly labelled test event (Settings -> Datadog -> Send test event).
+
+    It is sent with status 'ok' (Datadog's recovery status) under its own
+    aggregation key and host, so it cannot open or join a work item, and is tagged
+    test:true. Returns what Datadog answered: {ok, sent, http_status, detail,
+    event_id, event_url, sent_at, title, tags, response}."""
+    now = datetime.now(timezone.utc)
+    src = settings.datadog_source or "usm"
+    title = "[TEST] ORBITS test event - no action needed"
+    tags = [f"source:{src}", f"env:{settings.datadog_env}", "test:true"]
+    base = {"ok": False, "sent": False, "http_status": None, "event_id": "", "event_url": "",
+            "sent_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "title": title, "tags": tags, "response": None}
+    if not settings.datadog_enabled:
+        return {**base, "detail": "Not sent: Datadog is off in this environment (DATADOG_ENABLED=false)."}
+    message = (
+        "This is a **test event** sent from ORBITS (Settings -> Datadog -> Send test event) "
+        "to check the connection to Datadog.\n\n"
+        "It has status OK, so it does not open a work item or a ServiceNow incident. "
+        "No action is needed."
+    )
+    r = _post_event_payload(
+        _event_payload(title, message, "orbits-test", f"source:{src}-test-{now:%Y%m%d%H%M%S}",
+                       tags, "ok", "5"),
+        "test event")
+    return {**base, "ok": r["ok"], "sent": r["http_status"] is not None, "http_status": r["http_status"],
+            "detail": r["detail"], "event_id": r["id"], "event_url": r["url"], "response": r["response"]}
 
 
 def _dd_component(alert: dict) -> str:

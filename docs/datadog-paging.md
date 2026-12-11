@@ -59,6 +59,36 @@ In order, an alert pages only if all of these hold:
   a recovery is a separate event, matched by the aggregation key.
 - The event id and link are saved on the alert (`datadog_event_id` / `datadog_event_url`).
 
+## Paging history on the Alerts page
+
+**Paged only** lists the alerts sent to Datadog. The Paged column shows each one's
+Datadog state, with the times underneath (sent → recovery sent):
+
+| State | Meaning |
+|---|---|
+| **Open** | The alert is still active; its Datadog event is open. |
+| **Recovering** | The alert cleared, but the `ok` event hasn't been accepted yet. It is retried each collection. |
+| **Recovered** | The `ok` event went out (`datadog_resolved`). |
+
+The **Datadog ↗** badge opens the event. Alerts paged before 2026-12-08 have only the
+event link, without times: the `datadog_resolved` change cleared their send time.
+
+## Test event and errors
+
+- **Send test event** (Settings → Datadog) posts one event titled
+  `[TEST] ORBITS test event - no action needed`, tagged `source:usm`, `env:<env>` and
+  `test:true`, on host `orbits-test` with its own aggregation key and **status `ok`**,
+  so it cannot open or join a work item. The panel shows whether Datadog accepted it,
+  the HTTP status, a link to the event and Datadog's response body. It works whether
+  the paging switch is on or off; with `DATADOG_ENABLED=false` (dev) it says so and
+  sends nothing. Needs the admin token.
+- **Failures are shown in the UI.** Every post records its outcome in `app_settings`
+  (`datadog_last_ok`, `datadog_last_error` = time, reason, what was being sent). The
+  collectors write it, so a failed page or recovery shows up in Settings → Datadog and
+  as a banner on Alerts → Paged only, not only in the collector log. A failure older
+  than the last accepted event is shown greyed as history. Writes are throttled to a
+  change of outcome, or once every 10 minutes.
+
 ### ServiceNow
 
 In Datadog, the work item's ServiceNow section links to the INC, and the INC references
@@ -73,7 +103,8 @@ and don't open a new INC.
    through the on-prem broker; both serve `StorageOps-Database.kdbx`. It was checked
    on 2026-12-08: the on-prem broker serves it, and Datadog us5 reports the key valid.
 2. Promote. Writes need the admin token (`ORBITS_ADMIN_TOKEN`, see [admin-token.md](admin-token.md)).
-3. In Settings → Datadog, click **Validate API key**.
+3. In Settings → Datadog, click **Validate API key**, then **Send test event** and
+   find it in Datadog (filter `test:true`).
 4. Tick the vendor × location cells and severities, add mute rules, then **Save scope**.
 5. Turn the switch on.
 6. Check in Datadog: Event Management → Explorer, filter `source:usm env:production`.

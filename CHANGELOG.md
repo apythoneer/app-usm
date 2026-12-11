@@ -225,6 +225,19 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Datadog paging history, test event and visible errors** (CIPIPE-1432, #146).
+  - Alerts → **Paged only**: each paged alert shows its Datadog state (**Open**,
+    **Recovering** = cleared but the recovery event not sent yet, **Recovered**), when it
+    was sent and when the recovery went out, and the badge links to the Datadog event.
+  - Settings → Datadog → **Send test event** posts one event titled `[TEST]`, tagged
+    `test:true`, with status OK (so it opens no work item or ServiceNow incident), and shows
+    what Datadog answered: accepted/rejected, HTTP status, event link and the response body.
+    New `POST /api/v1/settings/datadog-test` (admin token).
+  - Datadog post failures are no longer log-only: the latest outcome is kept in
+    `app_settings` (`datadog_last_ok`, `datadog_last_error`) by whichever process sent it,
+    returned by `GET /settings/datadog-paging`, and shown in Settings → Datadog and as a
+    banner on Alerts → Paged only. Reasons are readable (`HTTP 403: API key not allowed`,
+    `Datadog not reachable: connect timeout`, `No API key: …`) and never include the key.
 - **Backup Operations is part of ORBITS** (`/backup`, #145). The standalone backup-ops view moves
   into the app: KPIs (jobs, success rate, failures, data protected / written, clients), a
   job-status breakdown, jobs by workload, the average dedupe-savings trend and a sortable
