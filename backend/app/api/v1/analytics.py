@@ -1077,6 +1077,7 @@ def _fetch_array_capacity_rows() -> List[dict]:
             "csp": csp,
             "group_label": r.get("group_label"),
             "site": r.get("site") or "",
+            "location": r.get("site") or r.get("group_label") or "",
             "model": r.get("model") or "",
             "status": r.get("array_status") or "",
             "usable_tb": round(total / _TIB, 2),
@@ -1124,15 +1125,17 @@ def _add_summary(a: dict, r: dict) -> None:
         a["eol_excluded_tb"] += max(r["usable_tb"] - r["counted_usable_tb"], 0.0)
 
 
-def _summarize(rows: List[dict], key: str) -> List[dict]:
-    """Group rows by a key, summing capacity. Returns sorted list of dicts.
-    Only arrays reported within the freshness window are totalled."""
+def _summarize(rows: List[dict], *keys: str) -> List[dict]:
+    """Group rows by one or more keys, summing capacity. Returns sorted list of dicts.
+    Only arrays reported within the freshness window are totalled. Text keys group
+    case-insensitively (first spelling seen is shown); blanks become "Unknown"."""
     agg: dict = {}
     for r in rows:
         if r.get("data_status") != fleet_scope.REPORTING:
             continue
-        k = r.get(key) or "Unknown"
-        a = agg.setdefault(k, {key: k, **_blank_summary()})
+        vals = [str(r.get(k) or "").strip() or "Unknown" for k in keys]
+        a = agg.setdefault(tuple(v.lower() for v in vals),
+                           {**dict(zip(keys, vals)), **_blank_summary()})
         _add_summary(a, r)
     for a in agg.values():
         a["usable_tb"] = round(a["usable_tb"], 2)
@@ -1257,25 +1260,27 @@ def _build_capacity_workbook() -> bytes:
     )
 
     # Sheet 6: vendor × CSP pivot
-    pivot_rows: dict = {}
-    for r in rows:
-        if r.get("data_status") != fleet_scope.REPORTING:
-            continue
-        k = (r["vendor"], r["csp"])
-        a = pivot_rows.setdefault(k, {"vendor": r["vendor"], "csp": r["csp"], **_blank_summary()})
-        _add_summary(a, r)
-    for a in pivot_rows.values():
-        a["usable_tb"] = round(a["usable_tb"], 2)
-        a["used_tb"] = round(a["used_tb"], 2)
-        a["free_tb"] = round(a["free_tb"], 2)
-        a["eol_excluded_tb"] = round(a["eol_excluded_tb"], 2)
-        a["utilization_pct"] = round((a["used_tb"] / a["usable_tb"] * 100), 1) if a["usable_tb"] > 0 else 0.0
-        _add_effective(a)
     _write_sheet(
         wb.create_sheet("Vendor x CSP"),
         [("vendor", "Vendor", 16), ("csp", "CSP", 14)] + summary_cols_base,
-        sorted(pivot_rows.values(), key=lambda x: -x["usable_tb"]),
+        _summarize(rows, "vendor", "csp"),
         "Capacity by Vendor × CSP, TiB",
+    )
+
+    # Sheet 7: by model (vendor shown alongside: model names are vendor-specific)
+    _write_sheet(
+        wb.create_sheet("By Model"),
+        [("vendor", "Vendor", 12), ("model", "Model", 22)] + summary_cols_base,
+        _summarize(rows, "vendor", "model"),
+        "Capacity by Model, TiB",
+    )
+
+    # Sheet 8: model × location (site / data centre)
+    _write_sheet(
+        wb.create_sheet("Model x Location"),
+        [("vendor", "Vendor", 12), ("model", "Model", 22), ("location", "Location", 20)] + summary_cols_base,
+        _summarize(rows, "vendor", "model", "location"),
+        "Capacity by Model × Location (site), TiB",
     )
 
     buf = io.BytesIO()

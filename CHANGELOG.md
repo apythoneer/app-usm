@@ -225,6 +225,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Capacity Excel export: By Model and Model x Location sheets** (#150). Capacity per model
+  (vendor shown alongside) and per model and site, with the same columns, end-of-life rule and
+  filter dropdowns as the other summary sheets. Summary grouping now folds case, so "Primera
+  A670" and "primera a670" land in one row.
 - **End-of-life arrays count only their used capacity** (#149). An array is end-of-life when it
   is on-prem and its EOSL date (`managed_arrays.eosl_date`) has passed, or when someone switches
   on the new **Phasing out** toggle in Settings → Arrays (new column `managed_arrays.phase_out`,
