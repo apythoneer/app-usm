@@ -1,0 +1,68 @@
+name: Retire backup-ops view (AWS EKS prod)
+
+# One-off teardown of the standalone Backup Operations view (backup-ops-mockup),
+# replaced by the Backup Operations page inside ORBITS (/backup, #145).
+#
+# Deletes ONLY the view's three objects, by name: Deployment, Service and Ingress
+# backup-ops-mockup in storage-mgt-tools-na. It does NOT touch the cvlt-backup-summary
+# pipeline (CronJob, health Deployment/Service, PVC) or the cvlt-backup-secrets Secret
+# the view borrowed: ORBITS reads the tables that pipeline loads.
+#
+# Runs on the in-cluster eks-prod runner (the only identity with RBAC in the prod
+# namespace). Safe to re-run: missing objects are ignored.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "retire" to delete the backup-ops-mockup Deployment, Service and Ingress'
+        required: true
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retire-backup-ops
+  cancel-in-progress: false
+
+jobs:
+  retire:
+    if: github.event.inputs.confirm == 'retire'
+    runs-on: [self-hosted, eks-prod]
+    environment: production
+    env:
+      NS: storage-mgt-tools-na
+      NAME: backup-ops-mockup
+    steps:
+      - name: Put kubectl (fetched by the runner initContainer) on PATH
+        run: |
+          echo "/tools" >> "$GITHUB_PATH"
+          /tools/kubectl version --client=true
+
+      - name: Before
+        run: |
+          kubectl -n "$NS" get deployment,service,ingress "$NAME" --ignore-not-found -o wide
+          echo "--- pipeline (must stay)"
+          kubectl -n "$NS" get cronjob,deployment,service,pvc,secret 2>/dev/null | grep -E "cvlt-backup" || true
+
+      - name: Delete the view (Ingress, Service, Deployment)
+        run: |
+          kubectl -n "$NS" delete ingress    "$NAME" --ignore-not-found --wait=true
+          kubectl -n "$NS" delete service    "$NAME" --ignore-not-found --wait=true
+          kubectl -n "$NS" delete deployment "$NAME" --ignore-not-found --wait=true --timeout=120s
+
+      - name: Verify the view is gone and the pipeline is intact
+        run: |
+          left=$(kubectl -n "$NS" get deployment,service,ingress "$NAME" --ignore-not-found -o name)
+          if [ -n "$left" ]; then echo "::error::still present: $left"; exit 1; fi
+          echo "backup-ops-mockup: gone"
+          kubectl -n "$NS" get pods -l app="$NAME" -o name | grep . && { echo "::error::pods still present"; exit 1; } || echo "no pods left"
+          kubectl -n "$NS" get secret cvlt-backup-secrets >/dev/null || { echo "::error::cvlt-backup-secrets missing"; exit 1; }
+          echo "--- pipeline (unchanged)"
+          kubectl -n "$NS" get cronjob,deployment,service,pvc 2>/dev/null | grep -E "cvlt-backup"
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "### backup-ops view retired" >> "$GITHUB_STEP_SUMMARY"
+          echo "Replaced by ORBITS /backup. Pipeline cvlt-backup-summary left running." >> "$GITHUB_STEP_SUMMARY"

@@ -1,13 +1,14 @@
 # Backup Operations on ORBITS — build log, findings & runbook
 
-_Last updated 2026-12-10._
+_Last updated 2026-12-15._
 
 The single entry point for the **Backup Operations** capability: the Commvault →
-`stormart` pipeline and the on-network view that reads it. Start here, then drill
+`stormart` pipeline and the ORBITS **Backup Operations** page (`/backup`) that reads it. Start here, then drill
 into the per-service READMEs and the handoff doc linked below.
 
 - Pipeline: [`jobs/cvlt-backup-summary/`](../jobs/cvlt-backup-summary/) · [README](../jobs/cvlt-backup-summary/README.md) · [handoff plan](cvlt-backup-handoff.md)
-- View: [`jobs/backup-ops-mockup/`](../jobs/backup-ops-mockup/) · [README](../jobs/backup-ops-mockup/README.md)
+- View: the ORBITS page `/backup` (`backend/app/api/v1/backup.py`, `frontend/src/pages/BackupOps.tsx`). The standalone
+  `backup-ops-mockup` view was retired on 2026-12-15 (see §5); its code is in git history before that date.
 
 ---
 
@@ -19,9 +20,9 @@ namespace `storage-mgt-tools-na`:
 | Service | What it does | Shape |
 |---|---|---|
 | **cvlt-backup-summary** | Pulls the Commvault backup-job report → `stormart.cvlt_backupjobsummary` → Datadog failure/resolution events. Plus an always-on health surface. | A `CronJob` (hourly) + a health `Deployment`/`Service`. Image `ghcr.io/apythoneer/cvlt-backup-summary`. |
-| **backup-ops** | The live **Backup Operations** web view: KPIs, status donut, jobs-by-workload, filterable job table. | One read-only web pod serving a page + `/api/jobs` (SELECT-only over `stormart`). Image `ghcr.io/apythoneer/backup-ops-mockup`, ingress `backup-ops.eks-cm-svcs-prod-ue2.aws.corp.intranet`. |
+| ~~**backup-ops**~~ | **Retired 2026-12-15**, replaced by ORBITS `/backup`. Was the standalone web view (image `ghcr.io/apythoneer/backup-ops-mockup`, ingress `backup-ops.eks-cm-svcs-prod-ue2.aws.corp.intranet`). | — |
 
-Both are live in prod as of 2026-11-02. The pipeline runs hourly 07:00–15:00
+Both went live in prod on 2026-11-02; the pipeline still runs. The pipeline runs hourly 07:00–15:00
 Mountain; the view queries `stormart` live.
 
 **2026-12-10: the view moved into ORBITS.** ORBITS now runs on the same Postgres
@@ -36,8 +37,8 @@ Mountain; the view queries `stormart` live.
 
 Both use the ORBITS DB login, issue SELECTs only (native Postgres) and cache each query
 for 2 min: `cvlt_backupjobsummary` has no `start_time` index, so a 30-day aggregate scans
-~600k rows (~3 s). The standalone `backup-ops` service still runs; retire it (teardown
-below) once the ORBITS page is confirmed in prod.
+~600k rows (~3 s). The standalone `backup-ops` view was retired on 2026-12-15, once the ORBITS page was
+confirmed in prod (workflow `Retire backup-ops view`, §5).
 
 **Coverage (#147), how it is worked out.** `hosts_cache` (host objects on every ORBITS
 array) → CMDB server via the short host name (`services/cmdb.py`: first DNS label, then the
@@ -142,16 +143,11 @@ by `kubectl` from a laptop.
   a FRESH Commvault token+refresh pair first, then run with `reseed=true` (recreates
   the Secret and wipes the PVC so the new pair seeds; otherwise the stale PVC file wins).
 
-**Deploy the view** — `Deploy backup-ops (AWS EKS prod)`:
-- `image_tag`: a SHA from `ci-backup-ops.yml`, or `latest`.
-- Reuses the pipeline's `cvlt-backup-secrets` (postgres block, read-only). The deploy
-  **verifies `/api/jobs` returns data from inside the pod** before succeeding.
-- URL: `https://backup-ops.eks-cm-svcs-prod-ue2.aws.corp.intranet`.
-
-**Teardown the view** (safe; leaves the pipeline's Secret intact):
-```
-kubectl -n storage-mgt-tools-na delete -k jobs/backup-ops-mockup/k8s
-```
+**The standalone view is retired** (2026-12-15). Workflow `Retire backup-ops view (AWS EKS prod)`
+(`.github/workflows/retire-backup-ops.yml`, dispatch with `confirm=retire`) deleted the
+`backup-ops-mockup` Deployment, Service and Ingress by name and checked that the pipeline
+(CronJob, health service, PVC, `cvlt-backup-secrets`) was untouched. It is safe to re-run.
+The live view is ORBITS `/backup`.
 
 **Credentials model (pipeline):** the script reads a Commvault `token`+`refresh_token`
 pair, renews on a 401, and rewrites `secrets.json` **in place on a writable PVC**

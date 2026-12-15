@@ -147,6 +147,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (`capacityEfficiency.dataReduction`) instead of a CPG ratio, and is NULL when the array doesn't
   report one. Unreported metrics are stored as NULL instead of 0.
 
+### Removed
+- **Standalone backup-ops view retired** (#151). The Backup Operations page in ORBITS (`/backup`,
+  #145) replaces it. Removed `jobs/backup-ops-mockup/` and its CI and deploy workflows; the new
+  manual workflow `Retire backup-ops view (AWS EKS prod)` deletes its Deployment, Service and
+  Ingress in prod. The Commvault pipeline (`cvlt-backup-summary`) keeps running: ORBITS reads
+  the tables it loads.
+
 ### Changed
 - **Sidebar grouped by domain** (#145). The storage pages (Dashboard, Fleet, Volumes, Hosts, Alerts,
   Analytics, Capacity) sit under **Storage**, Backup Operations under **Backup**; Storage AI
