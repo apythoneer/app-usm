@@ -1,22 +1,41 @@
+/* Self-hosted variable fonts (bundled by Vite; no external font requests). */
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
   body {
-    @apply bg-gray-950 text-gray-100 antialiased;
+    @apply bg-gray-950 text-gray-100 antialiased font-sans;
+    font-feature-settings: 'cv11', 'ss01';   /* Inter: open digits, single-storey a */
   }
+  /* Figures line up in columns everywhere (tables, tiles, axes). */
+  table, .tabular-nums { font-variant-numeric: tabular-nums; }
+  ::selection { background: rgba(51, 140, 237, 0.35); }
+  :focus-visible { outline: 2px solid #4f9df0; outline-offset: 2px; }
+  * { scrollbar-color: #2f3542 transparent; }
 }
 
 @layer components {
   .card {
     @apply bg-gray-900 border border-gray-800 rounded-xl p-4;
   }
+  /* Panel heading inside a card */
+  .panel-title {
+    @apply text-[15px] font-semibold text-gray-100;
+  }
   .btn-primary {
     @apply bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors;
   }
   .btn-ghost {
     @apply text-gray-400 hover:text-white hover:bg-gray-800 px-3 py-2 rounded-lg text-sm transition-colors;
+  }
+  /* Square icon button used in the top bar */
+  .btn-icon {
+    @apply inline-flex items-center justify-center w-9 h-9 rounded-lg border border-gray-800 bg-gray-900
+           text-gray-300 hover:text-white hover:border-gray-700 transition-colors;
   }
 }
 

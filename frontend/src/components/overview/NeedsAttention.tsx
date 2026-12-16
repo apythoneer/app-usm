@@ -1,0 +1,119 @@
+import { useNavigate } from 'react-router-dom'
+import { ChevronRight } from 'lucide-react'
+import type { ArrayTableRow, FleetStats } from '@/api/types'
+import type { LifecycleResponse, Pure1Response } from '@/api/lifecycle'
+import type { CollectorReach } from '@/api/scheduler'
+import { vendorName } from '@/utils/formatters'
+import { fmtDay } from '@/utils/time'
+import { openArray } from '@/components/arrays/arrayDetail'
+import { groupLifecycle, relDays } from './lifecycleGroups'
+import { Panel, StatusIcon, STATUS, siteOf, type StatusKey } from './ui'
+
+type Item = { rank: number; status: StatusKey; label: string; title: React.ReactNode; sub: string; go: () => void }
+
+const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warning', expired: 'Expired', good: 'OK', neutral: 'Info' }
+
+/** Overview: the few things to act on today, merged from lifecycle dates, full arrays,
+ *  alerts, licences and collector reach, most urgent first. */
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach }: {
+  fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
+}) {
+  const navigate = useNavigate()
+  const items: Item[] = []
+  const groups = lifecycle ? groupLifecycle(lifecycle.items) : []
+
+  // Upcoming critical dates (within the critical window), soonest first.
+  for (const g of groups.filter((x) => x.level === 'critical').slice(0, 2)) {
+    items.push({
+      rank: 10 + g.first.days_left / 100, status: 'critical', label: 'Critical',
+      title: <>{g.title} ends {relDays(g.first.days_left)}</>,
+      sub: `${vendorName(g.vendor)} · ${g.systems.slice(0, 3).join(', ')}${g.systems.length > 3 ? ` +${g.systems.length - 3}` : ''} · ${fmtDay(g.first.expires_at)}`,
+      go: () => (g.arrayName ? openArray(g.arrayName) : document.getElementById('exp-h')?.scrollIntoView({ behavior: 'smooth' })),
+    })
+  }
+
+  // Arrays past their effective capacity.
+  const over = (rows ?? []).filter((r) => (r.effective_util_pct ?? 0) >= 100 && (r.data_status ?? 'reporting') === 'reporting')
+    .sort((a, b) => (b.effective_util_pct ?? 0) - (a.effective_util_pct ?? 0))
+  for (const r of over.slice(0, 2)) {
+    items.push({
+      rank: 20, status: 'critical', label: 'Critical',
+      title: <><span className="font-mono">{r.array_name}</span> at {(r.effective_util_pct ?? 0).toFixed(0)}% of effective capacity</>,
+      sub: `${vendorName(r.vendor)} ${r.model ?? ''} · ${siteOf(r.group)} · ${(r.capacity_used_pct ?? 0).toFixed(0)}% of vendor usable`,
+      go: () => openArray(r.array_name),
+    })
+  }
+  if (over.length > 2) {
+    items.push({ rank: 21, status: 'critical', label: 'Critical', title: <>{over.length - 2} more arrays over effective capacity</>,
+      sub: 'Sorted by utilisation on the Fleet page', go: () => navigate('/fleet') })
+  }
+
+  // Critical alerts.
+  const crit = fleet?.critical_alerts ?? 0
+  if (crit > 0) {
+    const top = [...(rows ?? [])].sort((a, b) => b.active_alert_count - a.active_alert_count)[0]
+    items.push({
+      rank: 30, status: 'critical', label: 'Critical', title: <>{crit.toLocaleString()} critical alerts open</>,
+      sub: top && top.active_alert_count > 0 ? `Most on ${top.array_name} (${top.active_alert_count.toLocaleString()} open alerts)` : 'See Alerts',
+      go: () => navigate('/alerts'),
+    })
+  }
+
+  // Pure licences over their reservation.
+  for (const l of (pure1?.licenses ?? []).filter((x) => (x.used_pct ?? 0) > 100)) {
+    items.push({
+      rank: 40, status: 'warning', label: 'Warning', title: <>{l.name} Evergreen licence at {(l.used_pct ?? 0).toFixed(0)}% of reservation</>,
+      sub: `${Math.round(l.reserved_tib ?? 0).toLocaleString()} TiB reserved, ${Math.round(l.effective_used_tib ?? 0).toLocaleString()} TiB used${l.expiration_date ? ` · ends ${fmtDay(l.expiration_date)}` : ''}`,
+      go: () => navigate('/capacity'),
+    })
+  }
+
+  // Arrays not reporting.
+  const stale = (fleet?.stale_arrays ?? 0) + (fleet?.never_collected_arrays ?? 0)
+  if (stale > 0) {
+    const partial = reach.filter((r) => r.ok < r.total).map((r) => `${vendorName(r.vendor)} ${r.ok}/${r.total}`)
+    items.push({
+      rank: 50, status: 'warning', label: 'Warning',
+      title: <>{stale} arrays have not reported in {fleet?.freshness_hours ?? 24} h</>,
+      sub: partial.length ? `Collector reach: ${partial.join(', ')}` : `${fleet?.never_collected_arrays ?? 0} never collected`,
+      go: () => navigate('/fleet'),
+    })
+  }
+
+  // Everything already expired, as one line.
+  const expired = groups.filter((g) => g.level === 'expired')
+  if (expired.length) {
+    const n = expired.reduce((s, g) => s + g.count, 0)
+    items.push({
+      rank: 60, status: 'expired', label: 'Expired', title: <>{n} expired item{n === 1 ? '' : 's'}</>,
+      sub: expired.slice(0, 3).map((g) => g.title).join(' · '),
+      go: () => document.getElementById('exp-h')?.scrollIntoView({ behavior: 'smooth' }),
+    })
+  }
+
+  const shown = items.sort((a, b) => a.rank - b.rank).slice(0, 6)
+  return (
+    <Panel id="att" title="Needs attention" aside="ranked by urgency" className="flex-[1_1_360px] gap-1">
+      {shown.length === 0 && (
+        <p className="flex items-center gap-2 text-sm text-gray-300 py-4"><StatusIcon status="good" size={16} />Nothing needs attention right now.</p>
+      )}
+      {shown.map((it, i) => (
+        <button key={i} onClick={it.go} className="flex gap-2.5 px-2 py-2 -mx-2 rounded-lg text-left hover:bg-gray-800/50">
+          <StatusIcon status={it.status} size={16} className="mt-0.5" />
+          <span className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[13.5px] text-gray-100">
+              <span className="font-semibold" style={{ color: STATUS[it.status].color }}>{LABEL[it.status]}</span> · {it.title}
+            </span>
+            <span className="text-xs text-gray-500 truncate">{it.sub}</span>
+          </span>
+        </button>
+      ))}
+      {lifecycle && lifecycle.items.length > 0 && (
+        <button onClick={() => document.getElementById('exp-h')?.scrollIntoView({ behavior: 'smooth' })}
+                className="mt-auto self-start flex items-center gap-1 px-0 py-2 text-[13px] text-brand-400 hover:text-brand-300">
+          See all {lifecycle.items.length} lifecycle items<ChevronRight size={13} aria-hidden />
+        </button>
+      )}
+    </Panel>
+  )
+}

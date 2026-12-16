@@ -40,7 +40,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <Toaster
           position="top-right"
           toastOptions={{
-            style: { background: '#1f2937', color: '#f9fafb', border: '1px solid #374151' },
+            style: { background: '#1d222b', color: '#e7e9ee', border: '1px solid #2f3643', fontSize: '13px' },
           }}
         />
       </BrowserRouter>

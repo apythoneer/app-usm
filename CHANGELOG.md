@@ -160,6 +160,26 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   the tables it loads.
 
 ### Changed
+- **New look and a new Overview (#156).** Every page moves to one visual system: graphite
+  surfaces, a single blue accent, Inter for text and JetBrains Mono for array names (both
+  bundled with the app), and figures aligned in columns. Status colours are kept for status
+  and always come with an icon and a label.
+  - **App frame:** a new sidebar with Storage / Backup / Assistant groups, the array count on
+    Fleet and the open critical alerts on Alerts, collector status at the bottom, and a search
+    box (**Ctrl+K**) that jumps to a page or opens any array's detail. A slim top bar shows
+    where you are, plus refresh and the admin lock.
+  - **Overview** (was Dashboard) answers "what needs me today":
+    - Five key figures: array health mix, effective utilisation and used capacity with
+      90-day sparklines, open alerts by severity, and the last Commvault load.
+    - A 90-day capacity chart (used against usable) that marks one-day drops in usable
+      capacity as likely coverage gaps.
+    - A ranked **Needs attention** list built from expiry dates, arrays over their effective
+      capacity, critical alerts, Pure licences over reservation and arrays not reporting.
+    - Effective use by site, the fullest arrays, collector reach per vendor, grouped expiry
+      dates and the Pure Evergreen licence meters.
+    - A capacity report (Excel) button.
+  - The full array list is no longer repeated on the Overview: it is on **Fleet**. The array
+    detail dialog now opens from anywhere and closes with Esc.
 - **Sidebar grouped by domain** (#145). The storage pages (Dashboard, Fleet, Volumes, Hosts, Alerts,
   Analytics, Capacity) sit under **Storage**, Backup Operations under **Backup**; Storage AI
   and Settings stand apart at the bottom.
