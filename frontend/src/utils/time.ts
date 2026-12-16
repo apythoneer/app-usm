@@ -39,3 +39,20 @@ export function fmtDateTime(v?: string | null, opts?: Intl.DateTimeFormatOptions
   const d = parseUtc(v)
   return d ? d.toLocaleString(undefined, opts) : v
 }
+
+/** "2 min ago" / "3 h ago" / "4 d ago" for an API timestamp, or '' when unknown. */
+export function ago(v?: string | null): string {
+  const d = parseUtc(v)
+  if (!d) return ''
+  const s = Math.max(0, (Date.now() - d.getTime()) / 1000)
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.round(s / 60)} min ago`
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`
+  return `${Math.round(s / 86400)} d ago`
+}
+
+/** A calendar date for display: "28 Dec 2026". Date-only strings stay on their day. */
+export function fmtDay(v?: string | null, opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', year: 'numeric' }): string {
+  const d = parseUtc(v ? v.slice(0, 10) : v)
+  return d ? d.toLocaleDateString(undefined, opts) : '—'
+}

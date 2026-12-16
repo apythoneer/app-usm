@@ -1,89 +1,110 @@
 import { NavLink } from 'react-router-dom'
-import {
-  LayoutDashboard, LayoutGrid, HardDrive, Server, Bell, BarChart2, Settings, PieChart,
-  MessageSquare, DatabaseBackup, type LucideIcon,
-} from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import type { LucideIcon } from 'lucide-react'
 import { clsx } from 'clsx'
+import { arraysApi } from '@/api/arrays'
+import { schedulerApi, lastCollection } from '@/api/scheduler'
+import { ago, parseUtc } from '@/utils/time'
+import SearchBox from './SearchBox'
+import { PAGES } from './nav'
 
-type NavItem = { to: string; icon: LucideIcon; label: string }
+export type NavItem = { to: string; icon: LucideIcon; label: string; count?: number; alert?: boolean; title?: string }
 
-// Pages grouped by domain. Storage AI and Settings span both, so they sit
-// outside the groups at the bottom.
-const GROUPS: { title: string; items: NavItem[] }[] = [
-  {
-    title: 'Storage',
-    items: [
-      { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
-      { to: '/fleet',     icon: LayoutGrid,      label: 'Fleet' },
-      { to: '/volumes',   icon: HardDrive,       label: 'Volumes' },
-      { to: '/hosts',     icon: Server,          label: 'Hosts' },
-      { to: '/alerts',    icon: Bell,            label: 'Alerts' },
-      { to: '/analytics', icon: BarChart2,       label: 'Analytics' },
-      { to: '/capacity',  icon: PieChart,        label: 'Capacity' },
-    ],
-  },
-  {
-    title: 'Backup',
-    items: [
-      { to: '/backup', icon: DatabaseBackup, label: 'Backup Operations' },
-    ],
-  },
-]
 
-const UNGROUPED: NavItem[] = [
-  { to: '/chat',     icon: MessageSquare, label: 'Storage AI' },
-  { to: '/settings', icon: Settings,      label: 'Settings' },
-]
+export function OrbitsMark({ size = 28 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden="true">
+      <circle cx="14" cy="14" r="5" fill="#338ced" />
+      <ellipse cx="14" cy="14" rx="12.5" ry="5.5" fill="none" stroke="#7db4f5" strokeWidth="1.6" transform="rotate(-28 14 14)" />
+    </svg>
+  )
+}
 
-function NavItemLink({ to, icon: Icon, label }: NavItem) {
+function envLabel(): string {
+  const h = window.location.hostname
+  if (h === 'localhost' || h === '127.0.0.1') return 'local'
+  return /nonprod|dev/.test(h) ? 'dev' : 'prod'
+}
+
+function NavItemLink({ to, icon: Icon, label, count, alert, title }: NavItem) {
   return (
     <NavLink
       to={to}
+      title={title}
       className={({ isActive }) =>
         clsx(
-          'flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors',
+          'flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13.5px] transition-colors',
           isActive
-            ? 'bg-brand-600/20 text-brand-400'
-            : 'text-gray-400 hover:text-white hover:bg-gray-800'
+            ? 'bg-[#1d2633] text-gray-100 shadow-[inset_2px_0_0_#338ced]'
+            : 'text-[#b4bcc8] hover:text-gray-100 hover:bg-gray-800/60',
         )
       }
     >
-      <Icon size={16} />
-      {label}
+      <Icon size={16} aria-hidden />
+      <span className="truncate">{label}</span>
+      {count != null && count > 0 && (
+        alert
+          ? <span className="ml-auto text-[11px] font-semibold tabular-nums text-[#ffd7d7] bg-[#4a1d20] rounded-full px-1.5 py-px">{count.toLocaleString()}</span>
+          : <span className="ml-auto text-[11px] tabular-nums text-gray-500">{count.toLocaleString()}</span>
+      )}
     </NavLink>
   )
 }
 
-export default function Sidebar() {
+function Group({ title, items }: { title: string; items: NavItem[] }) {
+  const id = `nav-${title}`
   return (
-    <aside className="w-56 bg-gray-900 border-r border-gray-800 flex flex-col shrink-0">
-      {/* Logo */}
-      <div className="h-14 flex items-center px-4 border-b border-gray-800">
-        <span className="text-brand-500 font-bold text-lg tracking-tight">ORBITS</span>
-        <span className="text-gray-500 text-[10px] ml-2 leading-tight">Observability<br/>&amp; Reporting</span>
+    <div role="group" aria-labelledby={id} className="flex flex-col gap-0.5">
+      <span id={id} className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-[.06em] uppercase text-gray-500">{title}</span>
+      {items.map((it) => <NavItemLink key={it.to} {...it} />)}
+    </div>
+  )
+}
+
+export default function Sidebar() {
+  const { data: fleet } = useQuery({ queryKey: ['fleet-stats'], queryFn: () => arraysApi.fleetStats() })
+  const { data: sched } = useQuery({ queryKey: ['scheduler'], queryFn: schedulerApi.status })
+  const last = lastCollection(sched)
+  const crit = fleet?.critical_alerts ?? 0
+
+  const counts: Record<string, Partial<NavItem>> = {
+    '/fleet': { count: fleet?.total_arrays },
+    '/alerts': { count: crit, alert: true, title: crit ? `${crit.toLocaleString()} critical alerts open` : undefined },
+  }
+  const items = (group: string): NavItem[] =>
+    PAGES.filter((p) => p.group === group).map((p) => ({ ...p, ...counts[p.to] }))
+
+  return (
+    <aside className="w-[232px] bg-sidebar border-r border-[#1f242d] flex flex-col shrink-0 px-3.5 py-4 gap-4 overflow-y-auto">
+      <div className="flex items-center gap-2.5 px-1.5">
+        <OrbitsMark />
+        <div className="flex flex-col leading-tight">
+          <span className="font-bold tracking-[.08em] text-[15px] text-gray-100">ORBITS</span>
+          <span className="text-[11px] text-gray-500">Storage observability</span>
+        </div>
       </div>
 
-      {/* Nav */}
-      <nav className="flex-1 py-4 px-2 flex flex-col gap-4 overflow-y-auto" aria-label="Main">
-        {GROUPS.map((g) => (
-          <div key={g.title} role="group" aria-labelledby={`nav-${g.title}`}>
-            <div id={`nav-${g.title}`}
-                 className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-500">
-              {g.title}
-            </div>
-            <div className="space-y-1">
-              {g.items.map((item) => <NavItemLink key={item.to} {...item} />)}
-            </div>
-          </div>
-        ))}
-        <div className="mt-auto pt-3 border-t border-gray-800 space-y-1">
-          {UNGROUPED.map((item) => <NavItemLink key={item.to} {...item} />)}
-        </div>
+      <SearchBox />
+
+      <nav aria-label="Main" className="flex flex-col gap-3">
+        <Group title="Storage" items={items('Storage')} />
+        <Group title="Backup" items={items('Backup')} />
+        <Group title="Assistant" items={items('Assistant')} />
       </nav>
 
-      <div className="p-4 border-t border-gray-800 text-xs text-gray-600 leading-relaxed">
-        <div className="text-gray-400 font-medium">Observability &amp; Reporting for Backup, Infrastructure, Telemetry &amp; Storage</div>
-        <div className="text-gray-600">powered by USM · v3.0</div>
+      <div className="mt-auto flex flex-col gap-2.5 text-xs text-gray-500">
+        {items('Admin').map((it) => <NavItemLink key={it.to} {...it} />)}
+        <div className="flex items-center gap-2 px-2.5"
+             title={last ? `Last metrics collection ${parseUtc(last)?.toLocaleString()}` : undefined}>
+          {sched == null ? (
+            <><span className="w-2 h-2 rounded-full bg-gray-600 shrink-0" />Collector status unknown</>
+          ) : sched.running ? (
+            <><span className="w-2 h-2 rounded-full bg-[#53c556] shrink-0" />Collectors running{last ? ` · ${ago(last)}` : ''}</>
+          ) : (
+            <><span className="w-2 h-2 rounded-full bg-[#fbb315] shrink-0" />Collectors stopped</>
+          )}
+        </div>
+        <div className="px-2.5 text-gray-600">v3.0 · {envLabel()}</div>
       </div>
     </aside>
   )
