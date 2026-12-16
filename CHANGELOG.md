@@ -232,6 +232,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Probe external reach workflow** (#152). Manual, read-only: from inside the running
+  `usm-collector` pod in EKS prod, EKS dev and the AKS collector it checks DNS, TCP, a verified
+  TLS handshake and one unauthenticated HTTPS GET to a given host. No credentials, nothing
+  deployed. First use: `api.pure1.purestorage.com`, before building a Pure1 licence collector.
 - **Capacity Excel export: By Model and Model x Location sheets** (#150). Capacity per model
   (vendor shown alongside) and per model and site, with the same columns, end-of-life rule and
   filter dropdowns as the other summary sheets. Summary grouping now folds case, so "Primera

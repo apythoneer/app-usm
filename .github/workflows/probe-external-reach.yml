@@ -1,0 +1,108 @@
+name: Probe external reach (read-only)
+
+# Can the ORBITS pods reach an outside HTTPS endpoint? Runs a read-only check from
+# inside the running usm-collector pod in each chosen cluster: DNS, TCP, a verified
+# TLS handshake, then one unauthenticated HTTPS GET. No credentials, no writes,
+# nothing is deployed. Use before building a collector for a new external API
+# (first use: Pure1, api.pure1.purestorage.com).
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: "Host to probe"
+        required: true
+        default: "api.pure1.purestorage.com"
+      port:
+        description: "Port"
+        required: true
+        default: "443"
+      path:
+        description: "Path for the unauthenticated GET (any HTTP status proves app-layer reach)"
+        required: true
+        default: "/oauth2/1.0/token"
+      eks_prod:
+        description: "Probe AWS EKS prod (storage-mgt-tools-na)"
+        type: boolean
+        default: true
+      eks_dev:
+        description: "Probe AWS EKS dev (storage-mgt-tools-na-dev)"
+        type: boolean
+        default: true
+      aks_prod:
+        description: "Probe the Azure AKS collector (storage-mgt-tools-na)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  PROBE: |
+    import os, socket, ssl, sys, time, http.client
+    host, port, path = os.environ["P_HOST"], int(os.environ["P_PORT"]), os.environ["P_PATH"]
+    proxies = {k: ("set" if os.environ.get(k) else "unset") for k in ("HTTPS_PROXY", "https_proxy", "NO_PROXY")}
+    print("proxy env:", proxies)
+    t = time.time()
+    try:
+        addrs = sorted({a[4][0] for a in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)})
+        print(f"DNS   ok  {host} -> {addrs}")
+    except Exception as e:
+        print(f"DNS   FAIL {type(e).__name__}: {e}"); sys.exit(1)
+    try:
+        s = socket.create_connection((host, port), timeout=10); print(f"TCP   ok  {time.time()-t:.2f}s")
+    except Exception as e:
+        print(f"TCP   FAIL {type(e).__name__}: {e}"); sys.exit(1)
+    try:
+        ctx = ssl.create_default_context()
+        ss = ctx.wrap_socket(s, server_hostname=host)
+        cert = ss.getpeercert()
+        issuer = dict(x[0] for x in cert.get("issuer", ()))
+        print(f"TLS   ok  {ss.version()} issuer={issuer.get('organizationName')} / {issuer.get('commonName')}")
+        ss.close()
+    except ssl.SSLCertVerificationError as e:
+        print(f"TLS   FAIL certificate not trusted (TLS inspection?): {e.verify_message}"); sys.exit(1)
+    except Exception as e:
+        print(f"TLS   FAIL {type(e).__name__}: {e}"); sys.exit(1)
+    try:
+        c = http.client.HTTPSConnection(host, port, timeout=15, context=ssl.create_default_context())
+        c.request("GET", path, headers={"User-Agent": "orbits-reach-probe"})
+        r = c.getresponse()
+        print(f"HTTPS ok  GET {path} -> {r.status} {r.reason} (any status = app-layer reach)")
+    except Exception as e:
+        print(f"HTTPS FAIL {type(e).__name__}: {e}"); sys.exit(1)
+  P_HOST: ${{ github.event.inputs.host }}
+  P_PORT: ${{ github.event.inputs.port }}
+  P_PATH: ${{ github.event.inputs.path }}
+
+jobs:
+  eks-prod:
+    if: github.event.inputs.eks_prod == 'true'
+    runs-on: [self-hosted, eks-prod]
+    env:
+      NS: storage-mgt-tools-na
+    steps:
+      - name: Put kubectl (fetched by the runner initContainer) on PATH
+        run: echo "/tools" >> "$GITHUB_PATH"
+      - name: Probe from usm-collector
+        run: |
+          kubectl -n "$NS" exec deploy/usm-collector -- env P_HOST="$P_HOST" P_PORT="$P_PORT" P_PATH="$P_PATH" python -c "$PROBE"
+
+  eks-dev:
+    if: github.event.inputs.eks_dev == 'true'
+    runs-on: [self-hosted, ec2-dev]
+    env:
+      NS: storage-mgt-tools-na-dev
+    steps:
+      - name: Probe from usm-collector
+        run: |
+          kubectl -n "$NS" exec deploy/usm-collector -- env P_HOST="$P_HOST" P_PORT="$P_PORT" P_PATH="$P_PATH" python -c "$PROBE"
+
+  aks-prod:
+    if: github.event.inputs.aks_prod == 'true'
+    runs-on: [self-hosted, azure-prod]
+    env:
+      NS: storage-mgt-tools-na
+    steps:
+      - name: Probe from usm-collector
+        run: |
+          kubectl -n "$NS" exec deploy/usm-collector -- env P_HOST="$P_HOST" P_PORT="$P_PORT" P_PATH="$P_PATH" python -c "$PROBE"
