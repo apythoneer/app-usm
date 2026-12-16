@@ -5,6 +5,7 @@ import { clsx } from 'clsx'
 import { arraysApi } from '@/api/arrays'
 import { schedulerApi, lastCollection } from '@/api/scheduler'
 import { settingsApi } from '@/api/settings'
+import { replicationApi } from '@/api/replication'
 import { ago, parseUtc } from '@/utils/time'
 import SearchBox from './SearchBox'
 import { PAGES } from './nav'
@@ -68,12 +69,15 @@ export default function Sidebar() {
   // Same query key as the Settings page, so the two share one cached request.
   const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get, staleTime: 10 * 60_000 })
   const version: string | undefined = settings?.version
+  const { data: repl } = useQuery({ queryKey: ['replication'], queryFn: replicationApi.list, staleTime: 5 * 60_000, retry: false })
+  const replCrit = repl?.counts.critical ?? 0
   const last = lastCollection(sched)
   const crit = fleet?.critical_alerts ?? 0
 
   const counts: Record<string, Partial<NavItem>> = {
     '/fleet': { count: fleet?.total_arrays },
     '/alerts': { count: crit, alert: true, title: crit ? `${crit.toLocaleString()} critical alerts open` : undefined },
+    '/replication': { count: replCrit, alert: true, title: replCrit ? `${replCrit} replication relationship${replCrit === 1 ? '' : 's'} critical` : undefined },
   }
   const items = (group: string): NavItem[] =>
     PAGES.filter((p) => p.group === group).map((p) => ({ ...p, ...counts[p.to] }))

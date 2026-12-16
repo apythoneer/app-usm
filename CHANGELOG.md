@@ -289,6 +289,20 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Replication health page** (#160). Storage → **Replication** lists every replication
+  relationship the storage-ops platform loads into `stormart`, worst first: Oracle ZFS projects
+  (`zfs_fact_replication_status`), Pure pod replica links (`pure_fact_replica_link_lag`, each link
+  once, from the source side) and HPE Remote Copy groups and links (`hpe_dim_remote_copy_*`,
+  `hpe_fact_remote_copy_volume`). Critical when the last update failed, the target is offline,
+  the relationship is stopped or the replica is `REPLICATION_LAG_CRIT_HOURS` (24) behind; Warning
+  when paused or `REPLICATION_LAG_WARN_HOURS` (6) behind. Filters for status and vendor, search,
+  `?array=` / `?vendor=` / `?level=problems` links; arrays open their detail dialog.
+  - The sidebar shows the critical count, the Overview's *Needs attention* lists critical
+    relationships, and the Fleet detail panel shows each array's relationships.
+  - New `GET /api/v1/replication` (Postgres only, cached 30 min; a failing source is named
+    instead of hiding the others).
+  - First run on prod data: 116 relationships; the paused Pure ebs-captiva link (63 days behind)
+    and two ZFS projects on orbfp5587-c2 (41 days, "package/target pool not found") are Critical.
 - **Pure1 licensing** (#153). A daily read-only job (`pure1_sync`, collector) reads Evergreen
   subscriptions, subscription licences (reserved vs effective used, on-demand, data reduction)
   and per-array support contracts from the Pure1 API into `pure1_subscriptions`,
