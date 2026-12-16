@@ -104,7 +104,7 @@ function TeamGaps({ rows }: { rows: CoverageRow[] }) {
   )
 }
 
-/** Backup Operations -> Coverage: are the servers on ORBITS storage backed up? */
+/** Commvault backups -> Coverage: are the servers on ORBITS storage backed up? */
 export default function BackupCoverage() {
   const [env, setEnv] = useState('PRODUCTION')
   const [days, setDays] = useState(7)

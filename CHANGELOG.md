@@ -30,6 +30,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
+- **Overview, Fleet and Alerts use the full window width** (#158). They were capped at 1,600 px,
+  leaving an empty band on wide screens. With the Fleet detail panel open, Usable and Seen now
+  stay in the table on windows 1,600 px and wider; below that they move into the panel as before.
 - **No false "expired support" for Pure Cloud Block Store arrays (#155).** Pure1 still lists
   the pre-subscription support contracts of five CBS arrays (ended 312–684 days ago), and
   *Expiring soon* showed each as expired. A support contract is now hidden when the array's
@@ -160,6 +163,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   the tables it loads.
 
 ### Changed
+- **"Backup operations" is now "Commvault backups"** (#158) in the sidebar, breadcrumb, search
+  and page title, so the page says which backup product it covers. The URL (`/backup`) is unchanged.
 - **Fleet table with a detail panel, and grouped alerts (#157).**
   - **Fleet:** one filter row (search plus Cloud / Data centre / Vendor / Technology menus with
     live counts, removable chips) and saved views: **Capacity risk** (effective use at or above

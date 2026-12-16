@@ -12,7 +12,7 @@ export const PAGES: { group: string; to: string; icon: LucideIcon; label: string
   { group: 'Storage',   to: '/volumes',   icon: Layers,          label: 'Volumes' },
   { group: 'Storage',   to: '/hosts',     icon: Monitor,         label: 'Hosts' },
   { group: 'Storage',   to: '/alerts',    icon: Bell,            label: 'Alerts' },
-  { group: 'Backup',    to: '/backup',    icon: Archive,         label: 'Backup operations' },
+  { group: 'Backup',    to: '/backup',    icon: Archive,         label: 'Commvault backups' },
   { group: 'Assistant', to: '/chat',      icon: Sparkles,        label: 'Ask ORBITS' },
   { group: 'Admin',     to: '/settings',  icon: Settings,        label: 'Settings' },
 ]

@@ -393,7 +393,7 @@ export default function Alerts() {
   const select = 'bg-gray-900 border border-gray-800 text-xs text-gray-200 rounded-lg px-3 py-1.5 focus:outline-none focus:border-brand-600 appearance-none cursor-pointer'
 
   return (
-    <div className="flex flex-col gap-4 max-w-[1600px]">
+    <div className="flex flex-col gap-4">
       {/* Header */}
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-col gap-1">

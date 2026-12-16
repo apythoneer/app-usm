@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { X, Search, ChevronDown, ChevronUp, Bell, Cpu, Layers, Info } from 'lucide-react'
@@ -245,6 +245,15 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
 
 type SortKey = 'name' | 'dc' | 'health' | 'util' | 'cap_total' | 'alerts' | 'collected_at'
 
+/** True while the window is at least `px` wide (follows resizes). */
+function useMinWidth(px: number): boolean {
+  const q = `(min-width: ${px}px)`
+  return useSyncExternalStore(
+    (cb) => { const m = window.matchMedia(q); m.addEventListener('change', cb); return () => m.removeEventListener('change', cb) },
+    () => window.matchMedia(q).matches,
+  )
+}
+
 export default function Fleet() {
   const [params, setParams] = useSearchParams()
   const { data, isLoading, isError } = useQuery({
@@ -412,6 +421,9 @@ export default function Fleet() {
   }
 
   const selected = selectedName ? all.find((a) => a.name.toLowerCase() === selectedName.toLowerCase()) ?? null : null
+  // Narrower than 1600 px with the panel open: Usable and Seen move into the panel so the table never scrolls.
+  const wide = useMinWidth(1600)
+  const compact = !!selected && !wide
   const chips: { label: string; clear: () => void }[] = [
     ...[...csp].map((v) => ({ label: `Cloud: ${v}`, clear: () => toggle(csp, setCsp, v) })),
     ...[...dc].map((v) => ({ label: `DC: ${v}`, clear: () => toggle(dc, setDc, v) })),
@@ -479,7 +491,7 @@ export default function Fleet() {
   )
 
   return (
-    <div className="flex flex-col gap-4 max-w-[1600px]">
+    <div className="flex flex-col gap-4">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-semibold tracking-tight text-gray-100">Fleet</h1>
@@ -534,22 +546,22 @@ export default function Fleet() {
       <div className={clsx('grid gap-4 items-start', selected ? 'lg:grid-cols-[minmax(0,1fr)_340px]' : 'grid-cols-1')}>
         <div className="bg-gray-900 border border-gray-800 rounded-xl px-2 pt-3 pb-1 min-w-0">
           <div className="overflow-x-auto">
-            {/* With the detail panel open, Usable and Seen move into the panel. */}
-            <table className={clsx('w-full table-fixed text-[13px]', selected ? 'min-w-[540px]' : 'min-w-[720px]')}>
+            {/* compact: Usable and Seen are in the panel instead. */}
+            <table className={clsx('w-full table-fixed text-[13px]', compact ? 'min-w-[540px]' : 'min-w-[720px]')}>
               <thead>
                 <tr className="border-b border-gray-800">
-                  {th('name', 'Array', selected ? 'w-[31%]' : 'w-[27%]')}
-                  {th('dc', 'Location', selected ? 'w-[17%]' : 'w-[13%]')}
-                  {th('health', 'Health', selected ? 'w-[18%]' : 'w-[14%]')}
-                  {th('util', 'Effective used', selected ? 'w-[24%]' : 'w-[20%]')}
-                  {!selected && th('cap_total', 'Usable', 'w-[10%]', true)}
-                  {th('alerts', 'Alerts', selected ? 'w-[10%]' : 'w-[7%]', true)}
-                  {!selected && th('collected_at', 'Seen', 'w-[9%]', true)}
+                  {th('name', 'Array', compact ? 'w-[31%]' : 'w-[27%]')}
+                  {th('dc', 'Location', compact ? 'w-[17%]' : 'w-[13%]')}
+                  {th('health', 'Health', compact ? 'w-[18%]' : 'w-[14%]')}
+                  {th('util', 'Effective used', compact ? 'w-[24%]' : 'w-[20%]')}
+                  {!compact && th('cap_total', 'Usable', 'w-[10%]', true)}
+                  {th('alerts', 'Alerts', compact ? 'w-[10%]' : 'w-[7%]', true)}
+                  {!compact && th('collected_at', 'Seen', 'w-[9%]', true)}
                 </tr>
               </thead>
               <tbody>
                 {table.length === 0 && (
-                  <tr><td colSpan={selected ? 5 : 7} className="text-center text-gray-400 py-8">No arrays match these filters.</td></tr>
+                  <tr><td colSpan={compact ? 5 : 7} className="text-center text-gray-400 py-8">No arrays match these filters.</td></tr>
                 )}
                 {table.map((a) => {
                   const pct = pctOf(a, reserve)
@@ -585,9 +597,9 @@ export default function Fleet() {
                           </span>
                         ) : <span className="text-gray-600">—</span>}
                       </td>
-                      {!selected && <td className="px-3 py-2 text-right tabular-nums text-gray-300 whitespace-nowrap">{fmtCap(a.cap_total)}</td>}
+                      {!compact && <td className="px-3 py-2 text-right tabular-nums text-gray-300 whitespace-nowrap">{fmtCap(a.cap_total)}</td>}
                       <td className={clsx('px-3 py-2 text-right tabular-nums', a.alerts ? 'text-[#f06a6b] font-medium' : 'text-gray-600')}>{a.alerts}</td>
-                      {!selected && (
+                      {!compact && (
                         <td className="px-3 py-2 text-right text-gray-400 whitespace-nowrap" title={fmtDateTime(a.collected_at)}>
                           {a.collected_at ? ago(a.collected_at).replace(' ago', '') : '—'}
                         </td>
