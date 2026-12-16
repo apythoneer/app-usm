@@ -90,8 +90,8 @@ def _licence_arrays(lic: dict, data: dict) -> int:
 
 
 def _pure1_items(now: datetime, by_lower: Dict[str, str], sources: Dict[str, str]) -> List[dict]:
-    """Pure1 licence / subscription end dates, and per-array support contracts that
-    don't simply end with the array's subscription (those would repeat its date)."""
+    """Pure1 licence / subscription end dates, and per-array support contracts that the
+    array's subscription doesn't cover (it covers any contract ending on or before its end)."""
     from app.services import pure1
     try:
         data = pure1.read_all()
@@ -129,7 +129,13 @@ def _pure1_items(now: datetime, by_lower: Dict[str, str], sources: Dict[str, str
             out.append(it)
     for a in data["pure1_assets"]:
         end = a.get("support_end")
-        if end is None or (a.get("subscription_name") and sub_end.get(a.get("subscription_name")) == end):
+        if end is None:
+            continue
+        # An array on a subscription is supported for the subscription's term. A contract
+        # ending on or before that date (e.g. a pre-subscription contract Pure1 still lists
+        # for Cloud Block Store arrays) is covered: the subscription's own item carries the date.
+        covered_to = sub_end.get(a.get("subscription_name")) if a.get("subscription_name") else None
+        if covered_to is not None and end <= covered_to:
             continue
         it = _item("support", "pure", a.get("array_name") or a["name"], a.get("array_name"),
                    "Pure support contract", f"{a.get('model') or 'FlashArray'} · Pure1", end, now)
