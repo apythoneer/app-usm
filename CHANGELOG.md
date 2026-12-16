@@ -30,6 +30,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
+- **Settings: Paging scope grid uses the full card width** (#159) instead of stopping at its
+  content width; vendor names read HPE / NetApp rather than Hpe / Netapp.
+- **Sidebar shows the real version** (#159), read from `/settings` (was a hard-coded "v3.0").
 - **Overview, Fleet and Alerts use the full window width** (#158). They were capped at 1,600 px,
   leaving an empty band on wide screens. With the Fleet detail panel open, Usable and Seen now
   stay in the table on windows 1,600 px and wider; below that they move into the panel as before.
@@ -156,6 +159,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   report one. Unreported metrics are stored as NULL instead of 0.
 
 ### Removed
+- **Settings → General: "Registered Collectors" box** (#159). It was always empty: collectors
+  register in the collector pod, not in the web API pod that answers `/settings`. Per-vendor
+  reach is on the Overview (*Collector reach*); Settings → Scheduler lists every collector job.
 - **Standalone backup-ops view retired** (#151). The Backup Operations page in ORBITS (`/backup`,
   #145) replaces it. Removed `jobs/backup-ops-mockup/` and its CI and deploy workflows; the new
   manual workflow `Retire backup-ops view (AWS EKS prod)` deletes its Deployment, Service and

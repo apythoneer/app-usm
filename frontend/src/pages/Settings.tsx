@@ -6,7 +6,7 @@ import { apiClient, apiErrorMessage } from '@/api/client'
 import { settingsApi, managedArraysApi } from '@/api/settings'
 import type { SeverityRule, MuteRule, PagingScope, DatadogSendError, DatadogTestResult } from '@/api/settings'
 import { fmtDateTime, parseUtc } from '@/utils/time'
-import { severityBg } from '@/utils/formatters'
+import { severityBg, vendorName } from '@/utils/formatters'
 import type { DBTableInfo, ManagedArray, ArrayVerifyResult, Vendor } from '@/api/types'
 import LogsTab from '@/pages/Logs'
 import { EOL_HELP, EOL_LABELS } from '@/utils/capacity'
@@ -71,19 +71,6 @@ function GeneralTab({ settings }: { settings: any }) {
         <Row label="App name"  value={settings?.app_name} />
         <Row label="Database"  value={`${settings?.db_server} / ${settings?.db_database}`} />
         <Row label="Schema"    value={settings?.db_schema} />
-      </div>
-      <div className="card space-y-3">
-        <h3 className="text-sm font-semibold text-gray-300">Registered Collectors</h3>
-        {Object.entries(settings?.registered_collectors ?? {}).map(([vendor, types]: [string, any]) => (
-          <div key={vendor} className="flex gap-3 items-center">
-            <span className="text-xs bg-gray-800 text-gray-300 px-2 py-0.5 rounded font-mono">{vendor}</span>
-            <div className="flex gap-1">
-              {(types as string[]).map((t) => (
-                <span key={t} className="text-xs bg-brand-600/20 text-brand-400 px-2 py-0.5 rounded">{t}</span>
-              ))}
-            </div>
-          </div>
-        ))}
       </div>
     </div>
   )
@@ -342,10 +329,10 @@ function DatadogScopeCard() {
       ) : (
         <>
           <div className="overflow-x-auto">
-            <table className="text-xs border-separate border-spacing-0">
+            <table className="w-full min-w-[640px] table-fixed text-xs border-separate border-spacing-0">
               <thead>
                 <tr className="text-gray-500">
-                  <th />
+                  <th className="w-28" />
                   {dcs.length > 0 && <th colSpan={dcs.length} className="pb-1 text-center font-medium border-b border-gray-800">Data centres</th>}
                   {clouds.length > 0 && <th colSpan={clouds.length} className="pb-1 text-center font-medium border-b border-gray-800 pl-2">Cloud</th>}
                 </tr>
@@ -370,7 +357,7 @@ function DatadogScopeCard() {
                   return (
                     <tr key={v} className="border-t border-gray-800">
                       <td className="pr-3 py-1.5">
-                        <button onClick={() => toggleLine(keys)} className="text-gray-300 capitalize hover:text-brand-400" title={`Toggle ${v} everywhere`}>{v}</button>
+                        <button onClick={() => toggleLine(keys)} className="text-gray-300 hover:text-brand-400" title={`Toggle ${vendorName(v)} everywhere`}>{vendorName(v)}</button>
                       </td>
                       {locations.map((l) => {
                         const c = cells[key(v, l)]
@@ -379,7 +366,7 @@ function DatadogScopeCard() {
                         return (
                           <td key={l} className="px-2 py-1.5 text-center">
                             <label className={`inline-flex flex-col items-center gap-0.5 cursor-pointer rounded px-1.5 py-1 ${on ? 'bg-brand-600/15' : 'hover:bg-gray-800'}`}
-                              title={`${v} at ${l}: ${c.arrays} array(s); active now ${c.critical} critical, ${c.warning} warning`}>
+                              title={`${vendorName(v)} at ${l}: ${c.arrays} array(s); active now ${c.critical} critical, ${c.warning} warning`}>
                               <input type="checkbox" checked={on} onChange={() => setMany([key(v, l)], !on)} className="accent-brand-500" />
                               <span className="text-[10px] text-gray-500 tabular-nums">{c.arrays} arr</span>
                               {(c.critical > 0 || c.warning > 0) && (
