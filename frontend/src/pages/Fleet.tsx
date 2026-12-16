@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { X, Search, ChevronDown, ChevronUp, Bell, Cpu, Layers, Info } from 'lucide-react'
 import { clsx } from 'clsx'
 import { arraysApi } from '@/api/arrays'
+import { replicationApi } from '@/api/replication'
 import type { FleetArray, ArrayTableRow } from '@/api/types'
 import { ago, fmtDateTime, fmtDay } from '@/utils/time'
 import { formatBytes, vendorName } from '@/utils/formatters'
@@ -163,6 +164,11 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
     staleTime: 10 * 60_000,
     retry: false,
   })
+  // Shared with the Replication page (one cached request); only these vendors replicate there.
+  const replicates = ['oracle', 'pure', 'hpe'].includes(a.vendor.toLowerCase())
+  const { data: repl } = useQuery({ queryKey: ['replication'], queryFn: replicationApi.list, staleTime: 5 * 60_000, retry: false, enabled: replicates })
+  const rel = (repl?.items ?? []).filter((i) => [i.source, i.target].some((n) => n?.toLowerCase() === a.name.toLowerCase()))
+  const relBad = rel.filter((i) => i.level !== 'healthy')
   const h = healthOf(a, row)
   const pct = pctOf(a, reserve)
   const eff = a.cap_effective ?? a.cap_total * (1 - reserve / 100)
@@ -175,6 +181,11 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
     ['Data reduction', a.dr != null ? `${a.dr.toFixed(2)} : 1` : '—'],
     ['Hosts · volumes', `${fmtNum(a.hosts)} · ${fmtNum(a.vols)}`],
     ['Open alerts', a.alerts ? <span className="text-[#f06a6b] font-medium">{a.alerts}</span> : '0'],
+    ...(replicates && repl ? [['Replication', rel.length === 0 ? 'None reported' : (
+      <button onClick={() => navigate(`/replication?array=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400"
+              style={relBad.length ? { color: relBad.some((i) => i.level === 'critical') ? '#f06a6b' : '#fbb315' } : undefined}>
+        {rel.length} relationship{rel.length === 1 ? '' : 's'}{relBad.length ? ` · ${relBad.length} need${relBad.length === 1 ? 's' : ''} attention` : ' · in sync'}
+      </button>)] as [string, React.ReactNode]] : []),
     ['Lifecycle', a.eol ? `${EOL_LABELS[a.eol] ?? 'End of life'}${a.eosl_date ? ` · EOSL ${a.eosl_date}` : ''}` : a.eosl_date ? `Active · EOSL ${a.eosl_date}` : 'Active'],
     ['Last collected', a.collected_at
       ? <span title={fmtDateTime(a.collected_at)}>{fmtDateTime(a.collected_at, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>

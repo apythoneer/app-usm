@@ -209,6 +209,12 @@ class Settings(BaseSettings):
     capacity_warn_pct: float = Field(default=65, alias="CAPACITY_WARN_PCT")
     capacity_crit_pct: float = Field(default=75, alias="CAPACITY_CRIT_PCT")
 
+    # Replication health (app/api/v1/replication.py): a relationship whose replica is
+    # this many hours behind shows Warning / Critical. Failures and stops are Critical
+    # and pauses Warning regardless of lag.
+    replication_lag_warn_hours: float = Field(default=6, alias="REPLICATION_LAG_WARN_HOURS")
+    replication_lag_crit_hours: float = Field(default=24, alias="REPLICATION_LAG_CRIT_HOURS")
+
     # Collector intervals (seconds)
     metrics_interval: int = Field(default=300, alias="METRICS_INTERVAL")
     volumes_interval: int = Field(default=1800, alias="VOLUMES_INTERVAL")

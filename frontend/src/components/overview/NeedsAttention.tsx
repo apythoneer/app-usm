@@ -3,6 +3,7 @@ import { ChevronRight } from 'lucide-react'
 import type { ArrayTableRow, FleetStats } from '@/api/types'
 import type { LifecycleResponse, Pure1Response } from '@/api/lifecycle'
 import type { CollectorReach } from '@/api/scheduler'
+import { fmtLag, type ReplicationResponse } from '@/api/replication'
 import { vendorName } from '@/utils/formatters'
 import { fmtDay } from '@/utils/time'
 import { openArray } from '@/components/arrays/arrayDetail'
@@ -15,8 +16,9 @@ const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warni
 
 /** Overview: the few things to act on today, merged from lifecycle dates, full arrays,
  *  alerts, licences and collector reach, most urgent first. */
-export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach }: {
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication }: {
   fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
+  replication?: ReplicationResponse
 }) {
   const navigate = useNavigate()
   const items: Item[] = []
@@ -46,6 +48,18 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach }:
   if (over.length > 2) {
     items.push({ rank: 21, status: 'critical', label: 'Critical', title: <>{over.length - 2} more arrays over effective capacity</>,
       sub: 'Sorted by utilisation on the Fleet page', go: () => navigate('/fleet?view=capacity') })
+  }
+
+  // Replication relationships failing or a day behind (the API lists them worst first).
+  const replCrit = (replication?.items ?? []).filter((i) => i.level === 'critical')
+  if (replCrit.length) {
+    const w = replCrit[0]
+    items.push({
+      rank: 25, status: 'critical', label: 'Critical',
+      title: <>{replCrit.length} replication relationship{replCrit.length === 1 ? '' : 's'} not keeping up</>,
+      sub: `Furthest behind: ${w.name ?? w.kind} on ${w.source ?? 'unknown'}, ${fmtLag(w.lag_seconds)}`,
+      go: () => navigate('/replication?level=problems'),
+    })
   }
 
   // Critical alerts.

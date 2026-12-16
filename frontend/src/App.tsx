@@ -5,6 +5,7 @@ import Fleet from '@/pages/Fleet'
 import Volumes from '@/pages/Volumes'
 import Hosts from '@/pages/Hosts'
 import Alerts from '@/pages/Alerts'
+import Replication from '@/pages/Replication'
 import Analytics from '@/pages/Analytics'
 import Capacity from '@/pages/Capacity'
 import BackupOps from '@/pages/BackupOps'
@@ -25,6 +26,7 @@ export default function App() {
           <Route path="volumes" element={<Volumes />} />
           <Route path="hosts" element={<Hosts />} />
           <Route path="alerts" element={<Alerts />} />
+          <Route path="replication" element={<Replication />} />
           <Route path="analytics" element={<Analytics />} />
           <Route path="capacity" element={<Capacity />} />
           <Route path="backup" element={<BackupOps />} />
