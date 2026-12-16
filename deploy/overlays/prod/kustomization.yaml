@@ -26,6 +26,8 @@ patches:
   - path: patch-postgres.yaml
   # Datadog paging available in prod; what pages is set in Settings -> Datadog.
   - path: patch-datadog.yaml
+  # Pure1 licensing (daily, read-only API); credentials from the sandbox KeePass broker.
+  - path: patch-pure1.yaml
 
 labels:
   - pairs:

@@ -18,6 +18,8 @@ patches:
   - path: patch-chat.yaml
   # Database: AWS RDS Postgres stormart01p (docs/postgres-migration.md, phase 3).
   - path: patch-postgres.yaml
+  # Pure1 licensing (daily, read-only API); credentials from the sandbox KeePass broker.
+  - path: patch-pure1.yaml
 
 labels:
   - pairs:

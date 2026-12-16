@@ -232,6 +232,14 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Pure1 licensing** (#153). A daily read-only job (`pure1_sync`, collector) reads Evergreen
+  subscriptions, subscription licences (reserved vs effective used, on-demand, data reduction)
+  and per-array support contracts from the Pure1 API into `pure1_subscriptions`,
+  `pure1_licenses` and `pure1_assets`. The Capacity page gets a **Pure Evergreen licences** panel;
+  licence, subscription and support end dates join the Dashboard's expiring-soon list; new
+  `GET /api/v1/lifecycle/pure1`. Credentials: KeePass `Pure1_API_ORBITS` (App ID) and
+  `Pure1_API_ORBITS_KEY` (private key), read from the sandbox broker. On in dev and prod
+  (`patch-pure1.yaml`). See `docs/pure1-licensing.md`.
 - **Probe external reach workflow** (#152). Manual, read-only: from inside the running
   `usm-collector` pod in EKS prod, EKS dev and the AKS collector it checks DNS, TCP, a verified
   TLS handshake and one unauthenticated HTTPS GET to a given host. No credentials, nothing

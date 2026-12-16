@@ -32,6 +32,7 @@ A running record of what's shipped and what's queued. For architecture see
 ## Known constraints
 - Pure controller **CPU** is unavailable via REST (v1.19 + v2.17, CBS + physical);
   `queue_depth` / queue-latency stand as the load proxy. Pure1 SaaS API (App ID +
-  private key) is the only path to true Pure CPU.
+  private key) is the only path to true Pure CPU. Pure1 access exists since 2026-12-15
+  (licensing only so far: [pure1-licensing.md](pure1-licensing.md)).
 - Each CSP's private `10.x` space is only routable from **inside** that CSP —
   hence the per-CSP collector design.

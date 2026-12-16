@@ -267,6 +267,18 @@ class Settings(BaseSettings):
     )
 
 
+    # Pure1 licensing (services/pure1.py): Evergreen subscriptions, licences and per-array
+    # support contracts from api.pure1.purestorage.com, daily. Off unless PURE1_ENABLED.
+    # Credentials: KeePass entries read through PURE1_KEEPASS_URL (default KEEPASS_URL):
+    # PURE1_APP_ID_KEY's Password = App ID, PURE1_PRIVATE_KEY_KEY's Password = the
+    # private key body on one line.
+    pure1_enabled: bool = Field(default=False, alias="PURE1_ENABLED")
+    pure1_api_url: str = Field(default="https://api.pure1.purestorage.com", alias="PURE1_API_URL")
+    pure1_keepass_url: str = Field(default="", alias="PURE1_KEEPASS_URL")
+    pure1_app_id_key: str = Field(default="Pure1_API_ORBITS", alias="PURE1_APP_ID_KEY")
+    pure1_private_key_key: str = Field(default="Pure1_API_ORBITS_KEY", alias="PURE1_PRIVATE_KEY_KEY")
+    pure1_sync_hour_utc: int = Field(default=4, alias="PURE1_SYNC_HOUR_UTC")
+
     # Chat / Ollama (local LLM — CPU, in-container)
     ollama_base_url: str = Field(default="http://127.0.0.1:11434", alias="OLLAMA_BASE_URL")
     ollama_model: str = Field(default="qwen2.5:3b", alias="OLLAMA_MODEL")
