@@ -4,6 +4,7 @@ import type { LucideIcon } from 'lucide-react'
 import { clsx } from 'clsx'
 import { arraysApi } from '@/api/arrays'
 import { schedulerApi, lastCollection } from '@/api/scheduler'
+import { settingsApi } from '@/api/settings'
 import { ago, parseUtc } from '@/utils/time'
 import SearchBox from './SearchBox'
 import { PAGES } from './nav'
@@ -64,6 +65,9 @@ function Group({ title, items }: { title: string; items: NavItem[] }) {
 export default function Sidebar() {
   const { data: fleet } = useQuery({ queryKey: ['fleet-stats'], queryFn: () => arraysApi.fleetStats() })
   const { data: sched } = useQuery({ queryKey: ['scheduler'], queryFn: schedulerApi.status })
+  // Same query key as the Settings page, so the two share one cached request.
+  const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get, staleTime: 10 * 60_000 })
+  const version: string | undefined = settings?.version
   const last = lastCollection(sched)
   const crit = fleet?.critical_alerts ?? 0
 
@@ -104,7 +108,7 @@ export default function Sidebar() {
             <><span className="w-2 h-2 rounded-full bg-[#fbb315] shrink-0" />Collectors stopped</>
           )}
         </div>
-        <div className="px-2.5 text-gray-600">v3.0 · {envLabel()}</div>
+        <div className="px-2.5 text-gray-600">{version ? `v${version} · ` : ''}{envLabel()}</div>
       </div>
     </aside>
   )
