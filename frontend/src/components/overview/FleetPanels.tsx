@@ -56,7 +56,7 @@ export function FullestArrays({ rows }: { rows?: ArrayTableRow[] }) {
     .slice(0, 6)
   const scale = Math.max(120, ...top.map((r) => r.effective_util_pct ?? 0))
   return (
-    <Panel id="full" title="Fullest arrays" aside={<Link to="/fleet" className="text-brand-400 hover:text-brand-300">Fleet</Link>}>
+    <Panel id="full" title="Fullest arrays" aside={<Link to="/fleet?view=capacity" className="text-brand-400 hover:text-brand-300">Capacity risk on Fleet</Link>}>
       {top.length === 0 && <p className="text-sm text-gray-500">No reporting arrays.</p>}
       {top.map((r) => {
         const pct = r.effective_util_pct ?? 0

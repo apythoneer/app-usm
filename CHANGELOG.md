@@ -160,6 +160,27 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   the tables it loads.
 
 ### Changed
+- **Fleet table with a detail panel, and grouped alerts (#157).**
+  - **Fleet:** one filter row (search plus Cloud / Data centre / Vendor / Technology menus with
+    live counts, removable chips) and saved views: **Capacity risk** (effective use at or above
+    75%), **With alerts**, **Not reporting**, **End of life**.
+    - A compact sortable table: array and model, location, health, effective used with an
+      inline bar, usable, alerts, last seen.
+    - Click a row for a side panel: health and reason, effective use, 12-month used trend,
+      capacity facts, and buttons for details, hardware, volumes and the array's alerts.
+    - Views and the selected array are in the URL (`/fleet?view=capacity&array=09rw`), and the
+      Overview's "Needs attention" items link straight to them.
+    - The capacity treemap and the breakdowns by cloud, vendor and technology move below the
+      table and still filter it.
+  - **Alerts:** **Group repeats** (on by default in the Active view) shows one row per array
+    and event. The same event on several components of one array (e.g. an expired certificate
+    on six SVMs) is one row marked "6 instances"; expand it to list them.
+    - On dev this cuts 1,644 open rows to about 480.
+    - Severity is shown with an icon and a label, and the table fits without sideways
+      scrolling.
+    - Deep links: `/alerts?array=…&severity=…&status=…`.
+  - API: `GET /api/v1/alerts` takes `group=event` (Active view only; each row carries
+    `component_count`) and `event=<exact name>`.
 - **New look and a new Overview (#156).** Every page moves to one visual system: graphite
   surfaces, a single blue accent, Inter for text and JetBrains Mono for array names (both
   bundled with the app), and figures aligned in columns. Status colours are kept for status

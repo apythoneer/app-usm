@@ -214,6 +214,8 @@ export interface Alert {
   datadog_paged?: boolean
   occurrence_count?: number
   event_occurrences?: number
+  /** group=event only: open component-level problems this row stands for */
+  component_count?: number | null
   first_seen?: string
   last_seen?: string
   suppressed: boolean

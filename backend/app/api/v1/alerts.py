@@ -42,6 +42,8 @@ def _fetch_alerts(
     sort_by: Optional[str] = None,
     sort_dir: str = "desc",
     paged: Optional[bool] = None,
+    event: Optional[str] = None,
+    group: Optional[str] = None,
 ) -> dict:
     # Filters compare case-insensitively, as SQL Server's collation did (Postgres
     # compares text exactly, so ?severity=Critical matched nothing).
@@ -60,6 +62,9 @@ def _fetch_alerts(
     if vendor:
         where.append("LOWER(m.vendor) = LOWER(?)")
         params.append(vendor)
+    if event:
+        where.append("m.event = ?")
+        params.append(event)
     if resolved is not None:
         where.append("m.resolved = ?")
         params.append(1 if resolved else 0)
@@ -87,6 +92,10 @@ def _fetch_alerts(
     # latest firing; repeats show in Occurrences. Matches the Dashboard count
     # (fleet_scope.open_alert_groups_sql). Resolved / All list every row (history).
     collapse = resolved is False
+    # group="event" (Active view only): one row per array + event across its components
+    # (e.g. one expired-certificate event on six SVMs), the latest firing, with
+    # component_count = how many open component-level problems it stands for.
+    by_event = collapse and group == "event"
 
     # Sorting
     direction = "DESC" if sort_dir.lower() == "desc" else "ASC"
@@ -98,13 +107,23 @@ def _fetch_alerts(
         order = "m.id DESC"
 
     # Total count
-    if collapse:
+    if by_event:
+        source = (
+            f"(SELECT g.*, ROW_NUMBER() OVER (PARTITION BY g.array_name, g.event ORDER BY g.id DESC) AS ev_rn, "
+            f"COUNT(*) OVER (PARTITION BY g.array_name, g.event) AS component_count "
+            f"FROM (SELECT m.*, ROW_NUMBER() OVER (PARTITION BY m.array_name, m.event, "
+            f"COALESCE(m.component_name, '') ORDER BY m.id DESC) AS grp_rn "
+            f"FROM {SCHEMA}.messages m WITH (NOLOCK){where_clause}) g WHERE g.grp_rn = 1) m"
+        )
+        outer_where = " WHERE m.ev_rn = 1"
+    elif collapse:
         source = (
             f"(SELECT m.*, ROW_NUMBER() OVER (PARTITION BY m.array_name, m.event, "
             f"COALESCE(m.component_name, '') ORDER BY m.id DESC) AS grp_rn "
             f"FROM {SCHEMA}.messages m WITH (NOLOCK){where_clause}) m"
         )
         outer_where = " WHERE m.grp_rn = 1"
+    if collapse:
         if sev_filter:
             outer_where += f" AND {sev_filter}"
             params.append(severity)
@@ -156,11 +175,14 @@ async def list_alerts(
     sort_by: Optional[str] = Query(default=None),
     sort_dir: str = Query(default="desc"),
     paged: Optional[bool] = Query(default=None, description="true = only alerts sent to Datadog"),
+    event: Optional[str] = Query(default=None, description="exact event name"),
+    group: Optional[str] = Query(default=None, pattern="^event$",
+                                 description="Active view only: 'event' = one row per array + event"),
 ):
     """List alerts with pagination, filtering, and sorting."""
     result = await run_in_threadpool(
         _fetch_alerts, array_name, severity, vendor, resolved, suppressed,
-        limit, offset, sort_by, sort_dir, paged,
+        limit, offset, sort_by, sort_dir, paged, event, group,
     )
     return {
         "total": result["total"],
@@ -195,6 +217,7 @@ def _row_to_alert(row: dict) -> AlertSchema:
                            or row.get("datadog_event_url")),
         occurrence_count=row.get("occurrence_count") or 1,
         event_occurrences=row.get("event_occurrences"),
+        component_count=row.get("component_count"),
         first_seen=iso_utc(row.get("first_seen")),
         last_seen=iso_utc(row.get("last_seen")),
         suppressed=bool(row.get("suppressed", 0)),
