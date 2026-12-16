@@ -14,7 +14,6 @@ from typing import Dict, Any, List
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from app.collectors.registry import CollectorRegistry, load_all_collectors
@@ -339,8 +338,8 @@ def build_scheduler() -> AsyncIOScheduler:
         )
         logger.info("Scheduled inventory_sync at 03:00 UTC")
 
-        # Pure1 licensing (services/pure1.py): daily, plus once shortly after startup
-        # so a deploy shows current data without waiting for the next day.
+        # Pure1 licensing (services/pure1.py): daily, and the first run ~3 min after
+        # startup (next_run_time) so a deploy shows current data without waiting a day.
         if settings.pure1_enabled:
             scheduler.add_job(
                 _run_pure1_sync,
@@ -350,13 +349,7 @@ def build_scheduler() -> AsyncIOScheduler:
                 max_instances=1,
                 coalesce=True,
                 misfire_grace_time=CRON_MISFIRE_GRACE_S,
-            )
-            scheduler.add_job(
-                _run_pure1_sync,
-                trigger=DateTrigger(run_date=datetime.now() + timedelta(minutes=3)),
-                id="pure1_sync_startup",
-                replace_existing=True,
-                max_instances=1,
+                next_run_time=datetime.now() + timedelta(minutes=3),
             )
             logger.info(f"Scheduled pure1_sync at {settings.pure1_sync_hour_utc:02d}:15 UTC (+ once at startup)")
 
