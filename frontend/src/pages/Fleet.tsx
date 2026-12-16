@@ -6,6 +6,7 @@ import { clsx } from 'clsx'
 import { arraysApi } from '@/api/arrays'
 import { replicationApi } from '@/api/replication'
 import { quotasApi, systemsFor } from '@/api/quotas'
+import { objectStorageApi } from '@/api/objectStorage'
 import type { FleetArray, ArrayTableRow } from '@/api/types'
 import { ago, fmtDateTime, fmtDay } from '@/utils/time'
 import { formatBytes, vendorName } from '@/utils/formatters'
@@ -177,6 +178,11 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
   const qn = qsys.reduce((n, s) => n + s.quotas, 0)
   const qbad = qsys.reduce((n, s) => n + s.critical + s.warning, 0)
   const qcrit = qsys.reduce((n, s) => n + s.critical, 0)
+  // StorageGRID admin nodes: the grid's tenants (shared with the Object storage page).
+  const isGrid = (a.model ?? '').toLowerCase().includes('storagegrid')
+  const { data: objs } = useQuery({ queryKey: ['object-storage'], queryFn: objectStorageApi.get, staleTime: 5 * 60_000, retry: false, enabled: isGrid })
+  const grid = objs?.grids.find((g) => g.monitored_as?.toLowerCase() === a.name.toLowerCase())
+  const gridTenants = grid ? objs!.tenants.filter((t) => t.grid_key === grid.key) : []
   const h = healthOf(a, row)
   const pct = pctOf(a, reserve)
   const eff = a.cap_effective ?? a.cap_total * (1 - reserve / 100)
@@ -198,6 +204,11 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
       <button onClick={() => navigate(`/quotas?system=${encodeURIComponent(qsys[0].name)}${qbad ? '' : '&level=limited'}`)} className="hover:text-brand-400"
               style={qbad ? { color: qcrit ? '#f06a6b' : '#fbb315' } : undefined}>
         {qn.toLocaleString()} quota{qn === 1 ? '' : 's'}{qbad ? ` · ${qbad} near or at the limit` : ' · all within limits'}
+      </button>)] as [string, React.ReactNode]] : []),
+    ...(grid ? [['Tenants', (
+      <button onClick={() => navigate(`/object-storage?grid=${encodeURIComponent(grid.key.split(':').pop() ?? '')}`)} className="hover:text-brand-400">
+        {gridTenants.length} tenant{gridTenants.length === 1 ? '' : 's'} · {grid.buckets ?? 0} bucket{grid.buckets === 1 ? '' : 's'}
+        {grid.full_date ? ` · full by ${new Date(grid.full_date).toLocaleDateString([], { month: 'short', year: 'numeric', timeZone: 'UTC' })}` : ''}
       </button>)] as [string, React.ReactNode]] : []),
     ['Lifecycle', a.eol ? `${EOL_LABELS[a.eol] ?? 'End of life'}${a.eosl_date ? ` · EOSL ${a.eosl_date}` : ''}` : a.eosl_date ? `Active · EOSL ${a.eosl_date}` : 'Active'],
     ['Last collected', a.collected_at

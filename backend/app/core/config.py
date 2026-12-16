@@ -220,6 +220,12 @@ class Settings(BaseSettings):
     nas_quota_crit_pct: float = Field(default=98, alias="NAS_QUOTA_CRIT_PCT")
     nas_quota_full_warn_days: int = Field(default=60, alias="NAS_QUOTA_FULL_WARN_DAYS")
     nas_quota_full_crit_days: int = Field(default=14, alias="NAS_QUOTA_FULL_CRIT_DAYS")
+    # StorageGRID tenant quotas (Object storage page): share of the quota used, or days
+    # until the last 30 days' trend fills it.
+    tenant_quota_warn_pct: float = Field(default=80, alias="TENANT_QUOTA_WARN_PCT")
+    tenant_quota_crit_pct: float = Field(default=90, alias="TENANT_QUOTA_CRIT_PCT")
+    tenant_full_warn_days: int = Field(default=90, alias="TENANT_FULL_WARN_DAYS")
+    tenant_full_crit_days: int = Field(default=30, alias="TENANT_FULL_CRIT_DAYS")
 
     # Collector intervals (seconds)
     metrics_interval: int = Field(default=300, alias="METRICS_INTERVAL")

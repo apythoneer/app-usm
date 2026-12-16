@@ -5,6 +5,7 @@ import type { LifecycleResponse, Pure1Response } from '@/api/lifecycle'
 import type { CollectorReach } from '@/api/scheduler'
 import { fmtLag, type ReplicationResponse } from '@/api/replication'
 import type { QuotaSummary } from '@/api/quotas'
+import type { ObjectStorageResponse } from '@/api/objectStorage'
 import { vendorName } from '@/utils/formatters'
 import { fmtDay } from '@/utils/time'
 import { openArray } from '@/components/arrays/arrayDetail'
@@ -17,9 +18,9 @@ const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warni
 
 /** Overview: the few things to act on today, merged from lifecycle dates, full arrays,
  *  alerts, licences and collector reach, most urgent first. */
-export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas }: {
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects }: {
   fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
-  replication?: ReplicationResponse; quotas?: QuotaSummary
+  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse
 }) {
   const navigate = useNavigate()
   const items: Item[] = []
@@ -72,6 +73,21 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
       title: <>{qc} NAS quota{qc === 1 ? '' : 's'} full or nearly full</>,
       sub: w ? `Worst: ${w.name} on ${w.system}, ${w.reason.charAt(0).toLowerCase()}${w.reason.slice(1)}` : 'See NAS quotas',
       go: () => navigate('/quotas'),
+    })
+  }
+
+  // StorageGRID tenants at or near their quota (the API lists them worst first).
+  for (const lvl of ['critical', 'warning'] as const) {
+    const ts = (objects?.tenants ?? []).filter((t) => t.level === lvl)
+    if (!ts.length) continue
+    const w = ts[0]
+    items.push({
+      rank: lvl === 'critical' ? 26 : 45, status: lvl, label: LABEL[lvl],
+      title: ts.length === 1
+        ? <>StorageGRID tenant {w.name} at {(w.quota_pct ?? 0).toFixed(0)}% of its quota</>
+        : <>{ts.length} StorageGRID tenants near their quota</>,
+      sub: ts.length === 1 ? `${w.grid_label} grid · ${w.reason}` : `Highest: ${w.name} (${w.grid_label}), ${(w.quota_pct ?? 0).toFixed(0)}% of quota`,
+      go: () => navigate('/object-storage?level=problems'),
     })
   }
 
