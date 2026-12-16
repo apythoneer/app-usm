@@ -25,6 +25,7 @@ import {
   effectiveUsableLabel, effectiveUtilPct, useCapacityPolicy, CAPACITY_COLORS, splitCapacity, EOL_HELP,
 } from '@/utils/capacity'
 import CapacityReserveInfo from '@/components/common/CapacityReserveInfo'
+import Pure1LicensesPanel from '@/components/lifecycle/Pure1LicensesPanel'
 
 
 const TREND_RANGES = [
@@ -1085,6 +1086,8 @@ export default function Capacity() {
           </div>
 
           {!!fleet.eol_arrays && <EolNotice fleet={fleet} />}
+
+          <Pure1LicensesPanel />
 
           {/* ── Capacity Trends ─────────────────────────────────────────── */}
           <FleetGrowthSummary />

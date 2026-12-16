@@ -10,6 +10,9 @@ Sources (all read-only):
   stormart.storagegrid_dim_grid               licence / support end, management cert
   stormart.pure_dim_certificate               array certificates
   stormart.ontap_dim_certificate              cluster / SVM server and client certs
+  pure1_subscriptions / pure1_licenses /      Pure1 subscription and licence end dates;
+  pure1_assets (services/pure1.py, daily)     per-array support contracts that end on a
+                                              different date than the array's subscription
 The stormart tables belong to the storage-ops collection platform (loaded daily,
 SCD2: only `is_current AND NOT is_deleted` rows). They are read only on Postgres;
 on SQL Server just the managed_arrays dates are returned.
@@ -70,6 +73,69 @@ def _item(kind: str, vendor: str, system: str, array_name: Optional[str], what: 
     return {"kind": kind, "vendor": vendor, "system": system, "array_name": array_name,
             "item": what, "detail": detail, "expires_at": iso_utc(dt),
             "days_left": int(days_left // 1), "level": level}
+
+
+TIB = 1024 ** 4
+
+
+def _tib(v) -> Optional[float]:
+    return round(float(v) / TIB, 1) if v is not None else None
+
+
+def _licence_arrays(lic: dict, data: dict) -> int:
+    """Arrays assigned to a licence now (its subscription assets); Pure1's own
+    resources list also keeps arrays that have left it."""
+    n = sum(1 for a in data["pure1_assets"] if a.get("license_name") == lic.get("name"))
+    return n or (lic.get("array_count") or 0)
+
+
+def _pure1_items(now: datetime, by_lower: Dict[str, str], sources: Dict[str, str]) -> List[dict]:
+    """Pure1 licence / subscription end dates, and per-array support contracts that
+    don't simply end with the array's subscription (those would repeat its date)."""
+    from app.services import pure1
+    try:
+        data = pure1.read_all()
+    except Exception as e:
+        logger.warning(f"lifecycle source pure1 failed: {e}")
+        sources["pure1"] = f"failed: {type(e).__name__}"
+        return []
+    if not any(data.values()):
+        return []
+    sources["pure1"] = "ok"
+    out: List[dict] = []
+    licensed_subs = set()
+    for l in data["pure1_licenses"]:
+        licensed_subs.add(l.get("subscription_name"))
+        reserved, used = _tib(l.get("reserved_bytes")), _tib(l.get("effective_used_bytes"))
+        cap = (f"{reserved:,.0f} TiB reserved, {used:,.0f} TiB effective used ({used / reserved * 100:.0f}%)"
+               if reserved and used is not None else "Evergreen subscription licence")
+        it = _item("license", "pure", f"Pure1 licence {l.get('name')} ({l.get('subscription_name')})", None,
+                   f"Evergreen licence ({l.get('service_tier') or 'Pure1'})",
+                   f"{cap} · {_licence_arrays(l, data)} arrays", l.get("expiration_date"), now)
+        if it:
+            out.append(it)
+    sub_end: Dict[str, object] = {}
+    for sub in data["pure1_subscriptions"]:
+        sub_end[sub.get("name")] = sub.get("expiration_date")
+        if sub.get("name") in licensed_subs:
+            continue  # its licence row above carries the same dates plus capacity
+        arrays = sorted(a["name"] for a in data["pure1_assets"] if a.get("subscription_name") == sub.get("name"))
+        it = _item("license", "pure", f"Pure1 subscription {sub.get('name')}",
+                   by_lower.get(arrays[0].lower()) if len(arrays) == 1 else None,
+                   f"{sub.get('service') or 'Pure'} subscription",
+                   (", ".join(arrays[:4]) + (" …" if len(arrays) > 4 else "")) if arrays else (sub.get("status") or ""),
+                   sub.get("expiration_date"), now)
+        if it:
+            out.append(it)
+    for a in data["pure1_assets"]:
+        end = a.get("support_end")
+        if end is None or (a.get("subscription_name") and sub_end.get(a.get("subscription_name")) == end):
+            continue
+        it = _item("support", "pure", a.get("array_name") or a["name"], a.get("array_name"),
+                   "Pure support contract", f"{a.get('model') or 'FlashArray'} · Pure1", end, now)
+        if it:
+            out.append(it)
+    return out
 
 
 def _collect() -> dict:
@@ -150,11 +216,59 @@ def _collect() -> dict:
             if it:
                 items.append(it)
 
+        items.extend(_pure1_items(now, by_lower, sources))
+
     order = {"expired": 0, "critical": 1, "warning": 2}
     items.sort(key=lambda i: (order[i["level"]], i["days_left"], i["system"]))
     counts = {lvl: sum(1 for i in items if i["level"] == lvl) for lvl in order}
     return {"generated_at": iso_utc(now), "horizon_days": HORIZON_DAYS, "critical_days": CRITICAL_DAYS,
             "counts": counts, "sources": sources, "items": items}
+
+
+@router.get("/pure1")
+async def pure1_licensing():
+    """Pure1 Evergreen licences (reserved vs effective used), subscriptions and
+    per-array support contracts, as last collected (services/pure1.py, daily)."""
+    from app.services import pure1
+    try:
+        data = await run_in_threadpool(pure1.read_all)
+    except Exception as e:
+        raise HTTPException(502, f"Pure1 data unavailable: {type(e).__name__}: {str(e)[:200]}")
+    today = datetime.now(timezone.utc).date()
+
+    def days_left(d):
+        return (d - today).days if d else None
+
+    licenses = []
+    for l in data["pure1_licenses"]:
+        reserved, used = _tib(l.get("reserved_bytes")), _tib(l.get("effective_used_bytes"))
+        licenses.append({
+            "name": l.get("name"), "subscription": l.get("subscription_name"),
+            "service_tier": l.get("service_tier"),
+            "start_date": l.get("start_date"), "expiration_date": l.get("expiration_date"),
+            "days_left": days_left(l.get("expiration_date")),
+            "reserved_tib": reserved, "effective_used_tib": used,
+            "used_pct": round(used / reserved * 100, 1) if reserved and used is not None else None,
+            "on_demand_avg_tib": _tib(l.get("on_demand_avg_bytes")),
+            "data_reduction": round(l["data_reduction"], 2) if l.get("data_reduction") else None,
+            "array_count": _licence_arrays(l, data),
+            "arrays": sorted(a.get("array_name") or a["name"] for a in data["pure1_assets"]
+                             if a.get("license_name") == l.get("name")),
+        })
+    subscriptions = [{**{k: sub.get(k) for k in ("name", "service", "status", "start_date",
+                                                 "expiration_date", "term_months")},
+                      "days_left": days_left(sub.get("expiration_date"))}
+                     for sub in data["pure1_subscriptions"]]
+    arrays = [{**{k: a.get(k) for k in ("name", "array_name", "model", "license_name", "subscription_name",
+                                        "activation_date", "support_start", "support_end")},
+               "support_days_left": days_left(a.get("support_end"))}
+              for a in data["pure1_assets"]]
+    collected = max((r.get("collected_at") for rows in data.values() for r in rows if r.get("collected_at")),
+                    default=None)
+    return {"collected_at": iso_utc(collected), "licenses": licenses,
+            "subscriptions": sorted(subscriptions, key=lambda x: (x["expiration_date"] is None, x["expiration_date"] or today)),
+            "arrays": sorted(arrays, key=lambda x: x["name"]),
+            "note": "Evergreen//One capacity is effective (after data reduction), not physical."}
 
 
 @router.get("/expiring")

@@ -14,6 +14,7 @@ from typing import Dict, Any, List
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from app.collectors.registry import CollectorRegistry, load_all_collectors
@@ -338,6 +339,27 @@ def build_scheduler() -> AsyncIOScheduler:
         )
         logger.info("Scheduled inventory_sync at 03:00 UTC")
 
+        # Pure1 licensing (services/pure1.py): daily, plus once shortly after startup
+        # so a deploy shows current data without waiting for the next day.
+        if settings.pure1_enabled:
+            scheduler.add_job(
+                _run_pure1_sync,
+                trigger=CronTrigger(hour=settings.pure1_sync_hour_utc, minute=15, timezone="UTC"),
+                id="pure1_sync",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=CRON_MISFIRE_GRACE_S,
+            )
+            scheduler.add_job(
+                _run_pure1_sync,
+                trigger=DateTrigger(run_date=datetime.now() + timedelta(minutes=3)),
+                id="pure1_sync_startup",
+                replace_existing=True,
+                max_instances=1,
+            )
+            logger.info(f"Scheduled pure1_sync at {settings.pure1_sync_hour_utc:02d}:15 UTC (+ once at startup)")
+
         # Capacity alerting — per-array threshold crossings + fleet projected-full,
         # runs every CAPACITY_ALERT_CHECK_INTERVAL_HOURS (default 12h). First run
         # is delayed 2 minutes after startup so metrics_current/daily_stats have
@@ -469,3 +491,29 @@ async def _run_capacity_alerts():
     }
     logger.info(f"Capacity alerts check: {result}")
 
+
+def _pure1_sync_sync() -> dict:
+    from app.services.pure1 import run_sync
+    return run_sync()
+
+
+async def _run_pure1_sync():
+    """Pure1 subscriptions, licences and per-array support contracts (read-only API)."""
+    loop = asyncio.get_event_loop()
+    try:
+        result = await loop.run_in_executor(_executor, _pure1_sync_sync)
+    except Exception as e:
+        logger.error(f"Pure1 sync failed: {type(e).__name__}: {str(e)[:300]}")
+        prev = _job_status.get("pure1_sync") or {}
+        _job_status["pure1_sync"] = {
+            "last_run": datetime.now().isoformat(),
+            "error": f"{type(e).__name__}: {str(e)[:300]}",
+            "last_success": prev.get("last_success"),
+        }
+        return
+    _job_status["pure1_sync"] = {
+        "last_run": datetime.now().isoformat(),
+        "last_success": datetime.now().isoformat(),
+        **result,
+    }
+    logger.info(f"Pure1 sync: {result}")
