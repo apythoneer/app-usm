@@ -40,12 +40,12 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach }:
       rank: 20, status: 'critical', label: 'Critical',
       title: <><span className="font-mono">{r.array_name}</span> at {(r.effective_util_pct ?? 0).toFixed(0)}% of effective capacity</>,
       sub: `${vendorName(r.vendor)} ${r.model ?? ''} · ${siteOf(r.group)} · ${(r.capacity_used_pct ?? 0).toFixed(0)}% of vendor usable`,
-      go: () => openArray(r.array_name),
+      go: () => navigate(`/fleet?view=capacity&array=${encodeURIComponent(r.array_name)}`),
     })
   }
   if (over.length > 2) {
     items.push({ rank: 21, status: 'critical', label: 'Critical', title: <>{over.length - 2} more arrays over effective capacity</>,
-      sub: 'Sorted by utilisation on the Fleet page', go: () => navigate('/fleet') })
+      sub: 'Sorted by utilisation on the Fleet page', go: () => navigate('/fleet?view=capacity') })
   }
 
   // Critical alerts.
@@ -55,7 +55,7 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach }:
     items.push({
       rank: 30, status: 'critical', label: 'Critical', title: <>{crit.toLocaleString()} critical alerts open</>,
       sub: top && top.active_alert_count > 0 ? `Most on ${top.array_name} (${top.active_alert_count.toLocaleString()} open alerts)` : 'See Alerts',
-      go: () => navigate('/alerts'),
+      go: () => navigate('/alerts?severity=critical'),
     })
   }
 
@@ -76,7 +76,7 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach }:
       rank: 50, status: 'warning', label: 'Warning',
       title: <>{stale} arrays have not reported in {fleet?.freshness_hours ?? 24} h</>,
       sub: partial.length ? `Collector reach: ${partial.join(', ')}` : `${fleet?.never_collected_arrays ?? 0} never collected`,
-      go: () => navigate('/fleet'),
+      go: () => navigate('/fleet?view=stale'),
     })
   }
 

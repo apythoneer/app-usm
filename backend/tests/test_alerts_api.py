@@ -75,5 +75,34 @@ def test_datadog_paged_survives_the_recovery():
     assert not api._row_to_alert({**base, "datadog_event_id": "", "datadog_event_url": None}).datadog_paged
 
 
+def test_group_by_event_collapses_components_in_the_active_view():
+    count_sql, data_sql, _ = _run(resolved=False, group="event", severity="critical")
+    for sql in (count_sql, data_sql):
+        # component-level collapse first, then one row per array + event
+        assert "PARTITION BY m.array_name, m.event, COALESCE(m.component_name, '')" in sql
+        assert "PARTITION BY g.array_name, g.event ORDER BY g.id DESC" in sql
+        assert "COUNT(*) OVER (PARTITION BY g.array_name, g.event) AS component_count" in sql
+    # severity applies to the row that is shown, after grouping
+    inner, outer = count_sql.split(") m WHERE m.ev_rn = 1")
+    assert "LOWER(m.severity)" not in inner and "LOWER(m.severity)" in outer
+
+
+def test_group_is_ignored_outside_the_active_view():
+    count_sql, _, _ = _run(resolved=True, group="event")
+    assert "ev_rn" not in count_sql and "component_count" not in count_sql
+
+
+def test_event_filter_is_exact():
+    count_sql, _, params = _run(resolved=False, event="mgmtgwd.certificate.expired", array_name="a1")
+    assert "m.event = ?" in count_sql
+    assert "mgmtgwd.certificate.expired" in params
+
+
+def test_component_count_is_passed_through():
+    row = {"id": 1, "array_name": "a1", "vendor": "netapp", "severity": "warning", "component_count": 6}
+    assert api._row_to_alert(row).component_count == 6
+    assert api._row_to_alert({**row, "component_count": None}).component_count is None
+
+
 if __name__ == "__main__":
     run_tests(dict(globals()), "alerts API")

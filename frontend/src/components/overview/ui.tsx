@@ -82,10 +82,10 @@ export function DeltaChip({ value, Icon }: { value: string; Icon: LucideIcon }) 
 }
 
 /** One-line spark path (0..w, 0..h) for a numeric series. */
-export function sparkPath(values: number[], w = 120, h = 32, pad = 2): string {
+export function sparkPath(values: number[], w = 120, h = 32, pad = 2, zero = false): string {
   const v = values.filter((x) => Number.isFinite(x))
   if (v.length < 2) return ''
-  const lo = Math.min(...v), hi = Math.max(...v)
+  const lo = zero ? 0 : Math.min(...v), hi = Math.max(...v)
   const span = hi - lo || 1
   return v.map((x, i) => {
     const px = (i / (v.length - 1)) * w
@@ -94,8 +94,9 @@ export function sparkPath(values: number[], w = 120, h = 32, pad = 2): string {
   }).join('')
 }
 
-export function Spark({ values, label }: { values: number[]; label: string }) {
-  const d = sparkPath(values)
+/** zero: draw from a zero baseline, so a flat series looks flat (default: fit min..max). */
+export function Spark({ values, label, zero }: { values: number[]; label: string; zero?: boolean }) {
+  const d = sparkPath(values, 120, 32, 2, zero)
   if (!d) return <div className="h-8" />
   return (
     <svg viewBox="0 0 120 32" preserveAspectRatio="none" className="w-full h-8" role="img" aria-label={label}>

@@ -38,6 +38,8 @@ class AlertSchema(BaseModel):
     # correct across both stable-id (flapping) and insert-per-event vendors.
     occurrence_count: int = 1
     event_occurrences: Optional[int] = None
+    # group=event only: open component-level problems this row stands for
+    component_count: Optional[int] = None
     # first_seen/last_seen = platform observation window (distinct from `opened`,
     # the ARRAY-reported time, and `collected_at`, the crawl that last saw it).
     first_seen: Optional[str] = None

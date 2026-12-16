@@ -1,13 +1,14 @@
 import { useState, useEffect, useMemo, Fragment } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Filter, ChevronUp, ChevronDown, ChevronRight, Repeat, HelpCircle, X, CircleDot, CheckCircle2, Clock, AlertTriangle } from 'lucide-react'
+import { Filter, ChevronUp, ChevronDown, ChevronRight, Repeat, HelpCircle, X, CircleDot, CheckCircle2, Clock, AlertTriangle, XCircle, Info, Layers } from 'lucide-react'
 import ErrorState from '@/components/common/ErrorState'
 import Pagination from '@/components/common/Pagination'
 import VendorBadge from '@/components/common/VendorBadge'
 import { arraysApi } from '@/api/arrays'
 import { alertsApi } from '@/api/alerts'
 import { settingsApi } from '@/api/settings'
-import { severityBg } from '@/utils/formatters'
+import { vendorName } from '@/utils/formatters'
 import type { Alert, ArraySummary, Severity } from '@/api/types'
 import { fmtDateTime, parseUtc } from '@/utils/time'
 
@@ -155,27 +156,40 @@ function DatadogHelp({ onClose }: { onClose: () => void }) {
 
 // ── Sort header ───────────────────────────────────────────────────────────────
 
-function SortHeader({ label, field, sortBy, sortDir, onSort, align = 'left' }: {
+function SortHeader({ label, field, sortBy, sortDir, onSort, align = 'left', className = '' }: {
   label: string; field: string; sortBy: string; sortDir: string
-  onSort: (field: string) => void; align?: 'left' | 'right'
+  onSort: (field: string) => void; align?: 'left' | 'right'; className?: string
 }) {
   const active = sortBy === field
   return (
     <th
-      className={`px-4 py-2 text-xs text-gray-500 uppercase tracking-wide cursor-pointer hover:text-gray-300 select-none ${
+      scope="col"
+      aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
+      className={`px-3 pb-2 pt-1 text-[11px] font-medium text-gray-500 uppercase tracking-[.04em] cursor-pointer hover:text-gray-300 select-none whitespace-nowrap ${
         align === 'right' ? 'text-right' : 'text-left'
-      }`}
+      } ${className}`}
       onClick={() => onSort(field)}
     >
       <span className="inline-flex items-center gap-1">
         {label}
-        {active ? (
-          sortDir === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />
-        ) : (
-          <span className="w-3" />
-        )}
+        {active ? (sortDir === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />) : <span className="w-3" />}
       </span>
     </th>
+  )
+}
+
+// Severity: icon + label in the status colour (never colour alone).
+const SEV: Record<string, { color: string; Icon: typeof XCircle }> = {
+  critical: { color: '#f06a6b', Icon: XCircle },
+  warning:  { color: '#fbb315', Icon: AlertTriangle },
+  info:     { color: '#a1a9b6', Icon: Info },
+}
+function SeverityLabel({ severity }: { severity: string }) {
+  const s = SEV[severity?.toLowerCase()] ?? SEV.info
+  return (
+    <span className="inline-flex items-center gap-1.5 text-[13px] font-medium capitalize whitespace-nowrap" style={{ color: s.color }}>
+      <s.Icon size={13} aria-hidden />{severity}
+    </span>
   )
 }
 
@@ -194,10 +208,10 @@ function DetailField({ label, value, mono, className }: {
   )
 }
 
-function AlertDetail({ alert, colSpan }: { alert: Alert; colSpan: number }) {
+function AlertDetail({ alert, colSpan, grouped }: { alert: Alert; colSpan: number; grouped?: boolean }) {
   const occ = alert.event_occurrences ?? alert.occurrence_count ?? 1
   return (
-    <tr className="bg-gray-900/60">
+    <tr className="bg-[#11141a]">
       <td colSpan={colSpan} className="px-6 py-4 border-b border-gray-800">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-3">
           <DetailField label="Event" value={alert.event} />
@@ -205,9 +219,7 @@ function AlertDetail({ alert, colSpan }: { alert: Alert; colSpan: number }) {
             [alert.component_type, alert.component_name].filter(Boolean).join(': ') || undefined
           } />
           <DetailField label="Message ID" value={alert.message_id} mono />
-          <DetailField label="Severity" value={
-            <span className={`text-xs font-medium px-2 py-0.5 rounded border ${severityBg(alert.severity)}`}>{alert.severity}</span>
-          } />
+          <DetailField label="Severity" value={<SeverityLabel severity={alert.severity} />} />
 
           <DetailField label="Reported by array" value={fmtTs(alert.opened)} />
           <DetailField label="Seen by platform (crawl)" value={fmtTs(alert.collected_at)} />
@@ -265,18 +277,52 @@ function AlertDetail({ alert, colSpan }: { alert: Alert; colSpan: number }) {
             <span className="inline-flex items-center gap-2"><VendorBadge vendor={alert.vendor} /><span className="font-mono">{alert.array_name}</span></span>
           } />
         </div>
+        {grouped && (alert.component_count ?? 1) > 1 && <GroupInstances alert={alert} />}
       </td>
     </tr>
+  )
+}
+
+// Grouped row, expanded: every open component-level problem behind it.
+function GroupInstances({ alert }: { alert: Alert }) {
+  const { data, isLoading } = useQuery({
+    queryKey: ['alerts', 'instances', alert.array_name, alert.event],
+    queryFn: () => alertsApi.list({ array_name: alert.array_name, event: alert.event, resolved: false, limit: 200 }),
+  })
+  const rows = data?.data ?? []
+  return (
+    <div className="mt-4 border-t border-gray-800 pt-3">
+      <div className="text-[10px] uppercase tracking-wide text-gray-500 mb-2">
+        Open instances of this event on {alert.array_name}{data ? ` (${data.total})` : ''}
+      </div>
+      {isLoading ? <p className="text-xs text-gray-500">Loading…</p> : (
+        <ul className="flex flex-col gap-1 max-h-72 overflow-y-auto pr-2">
+          {rows.map((r) => (
+            <li key={r.id} className="grid gap-3 text-xs items-baseline" style={{ gridTemplateColumns: '92px minmax(0,1fr) 120px' }}>
+              <SeverityLabel severity={r.severity} />
+              <span className="text-gray-300 break-words">{r.component_name || r.component_type || '—'}</span>
+              <span className="text-gray-500 tabular-nums text-right whitespace-nowrap">{fmtTs(r.last_seen || r.opened)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function Alerts() {
-  const [severity, setSeverity] = useState<Severity | undefined>()
-  const [vendorFilter, setVendorFilter] = useState('')
-  const [arrayFilter, setArrayFilter] = useState('')
-  const [status, setStatus] = useState<StatusFilter>('active')
+  // Deep links: /alerts?array=09rw&severity=critical&status=resolved
+  const [params] = useSearchParams()
+  const initialSev = params.get('severity')
+  const [severity, setSeverity] = useState<Severity | undefined>(
+    SEVERITIES.includes(initialSev as Severity) ? (initialSev as Severity) : undefined)
+  const [vendorFilter, setVendorFilter] = useState(params.get('vendor') ?? '')
+  const [arrayFilter, setArrayFilter] = useState(params.get('array') ?? '')
+  const [status, setStatus] = useState<StatusFilter>(
+    (['active', 'resolved', 'all'] as StatusFilter[]).includes(params.get('status') as StatusFilter) ? params.get('status') as StatusFilter : 'active')
+  const [grouped, setGrouped] = useState(params.get('group') !== 'off')
   const [offset, setOffset] = useState(0)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState('desc')
@@ -284,8 +330,11 @@ export default function Alerts() {
   const [pagedOnly, setPagedOnly] = useState(false)
   const [showDdHelp, setShowDdHelp] = useState(false)
 
+  // Grouping applies to the Active view (one row per open problem); history lists every row.
+  const isGrouped = grouped && status === 'active'
+
   // Reset offset on filter change
-  useEffect(() => { setOffset(0); setExpanded(null) }, [severity, vendorFilter, arrayFilter, status, pagedOnly])
+  useEffect(() => { setOffset(0); setExpanded(null) }, [severity, vendorFilter, arrayFilter, status, pagedOnly, grouped])
 
   // Array list for filters
   const { data: arrays = [] } = useQuery<ArraySummary[]>({
@@ -308,7 +357,7 @@ export default function Alerts() {
   }
 
   const { data: result, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['alerts', severity, vendorFilter, arrayFilter, status, pagedOnly, offset, sortBy, sortDir],
+    queryKey: ['alerts', severity, vendorFilter, arrayFilter, status, pagedOnly, isGrouped, offset, sortBy, sortDir],
     queryFn: () => alertsApi.list({
       severity,
       vendor: vendorFilter || undefined,
@@ -317,6 +366,7 @@ export default function Alerts() {
       // (backend treats absent `resolved` as "both").
       resolved: status === 'all' ? undefined : status === 'resolved',
       paged: pagedOnly || undefined,
+      group: isGrouped ? 'event' : undefined,
       limit: PAGE_SIZE,
       offset,
       sort_by: sortBy || undefined,
@@ -328,84 +378,81 @@ export default function Alerts() {
   const total = result?.total ?? 0
   // The Resolved column is empty in the Active view, so it is hidden there.
   const showResolved = status !== 'active'
-  // expand + severity + array + vendor + event + component + occ + reported + seen
-  // + [resolved] + duration + paged
-  const COLS = showResolved ? 12 : 11
+  // expand + severity + array + event + occ + opened + seen + [resolved] + paged
+  const COLS = showResolved ? 9 : 8
 
   function toggle(id?: number) {
     if (id == null) return
     setExpanded((cur) => (cur === id ? null : id))
   }
 
+  const chip = (on: boolean) =>
+    `text-xs px-3 py-1.5 rounded-lg border transition-colors ${on
+      ? 'bg-brand-600/15 text-brand-300 border-brand-600/40'
+      : 'text-gray-400 border-gray-800 bg-gray-900 hover:border-gray-700 hover:text-gray-200'}`
+  const select = 'bg-gray-900 border border-gray-800 text-xs text-gray-200 rounded-lg px-3 py-1.5 focus:outline-none focus:border-brand-600 appearance-none cursor-pointer'
+
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4 max-w-[1600px]">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <h2 className="text-xl font-semibold text-white">
-          Alerts <span className="text-gray-500 text-sm ml-2">({total.toLocaleString()})</span>
-        </h2>
-        <span className="text-xs text-gray-500">Double-click a row (or ▸) to expand</span>
-      </div>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-2xl font-semibold tracking-tight text-gray-100">Alerts</h1>
+          <span className="text-[13px] text-gray-400 tabular-nums">
+            {total.toLocaleString()} {isGrouped ? 'open problems, repeats on one array grouped' : status === 'active' ? 'open alerts' : 'alerts'}
+          </span>
+        </div>
+        <span className="text-xs text-gray-500">Click ▸ or double-click a row for details</span>
+      </header>
 
-      {/* Filters */}
+      {/* Filters: one row */}
       <div className="flex flex-wrap gap-2 items-center">
-        <button
-          onClick={() => setSeverity(undefined)}
-          className={`text-xs px-3 py-1.5 rounded border ${!severity ? 'bg-brand-600/20 text-brand-400 border-brand-500/30' : 'text-gray-400 border-gray-700 hover:border-gray-500'}`}
-        >All</button>
-        {SEVERITIES.map((s) => (
-          <button
-            key={s}
-            onClick={() => setSeverity(s === severity ? undefined : s)}
-            className={`text-xs px-3 py-1.5 rounded border ${severity === s ? severityBg(s) : 'text-gray-400 border-gray-700 hover:border-gray-500'}`}
-          >{s}</button>
-        ))}
+        <div role="group" aria-label="Severity" className="inline-flex bg-gray-900 border border-gray-800 rounded-lg p-0.5">
+          {([undefined, ...SEVERITIES] as (Severity | undefined)[]).map((s) => (
+            <button key={s ?? 'all'} aria-pressed={severity === s}
+              onClick={() => setSeverity(s)}
+              className={`text-xs px-3 py-1 rounded-md capitalize ${severity === s ? 'bg-[#262d3a] text-gray-100' : 'text-gray-400 hover:text-gray-200'}`}>
+              {s ?? 'All'}
+            </button>
+          ))}
+        </div>
 
-        <span className="text-gray-700 mx-1">|</span>
-
-        {/* Vendor filter */}
         <div className="relative">
           <Filter size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-500" />
-          <select
-            value={vendorFilter}
-            onChange={(e) => setVendorFilter(e.target.value)}
-            className="bg-gray-800 border border-gray-700 text-xs text-gray-200 rounded-lg pl-7 pr-3 py-1.5 focus:outline-none focus:border-brand-500 appearance-none cursor-pointer"
-          >
+          <select value={vendorFilter} onChange={(e) => setVendorFilter(e.target.value)} className={`${select} pl-7`} aria-label="Vendor">
             <option value="">All vendors</option>
-            {uniqueVendors.map((v) => <option key={v} value={v}>{v}</option>)}
+            {uniqueVendors.map((v) => <option key={v} value={v}>{vendorName(v)}</option>)}
           </select>
         </div>
 
-        {/* Array filter */}
-        <select
-          value={arrayFilter}
-          onChange={(e) => setArrayFilter(e.target.value)}
-          className="bg-gray-800 border border-gray-700 text-xs text-gray-200 rounded-lg px-3 py-1.5 focus:outline-none focus:border-brand-500 w-48 appearance-none cursor-pointer"
-        >
+        <select value={arrayFilter} onChange={(e) => setArrayFilter(e.target.value)} className={`${select} w-48`} aria-label="Array">
           <option value="">All arrays</option>
+          {arrayFilter && !uniqueArrays.includes(arrayFilter) && <option value={arrayFilter}>{arrayFilter}</option>}
           {uniqueArrays.map((a) => <option key={a} value={a}>{a}</option>)}
         </select>
+
+        <button onClick={() => setGrouped((v) => !v)} aria-pressed={grouped} disabled={status !== 'active'}
+          title="One row per array + event: the same event on several components of one array shows once, with its instances inside"
+          className={`${chip(isGrouped)} inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed`}>
+          <Layers size={12} aria-hidden />Group repeats
+        </button>
 
         <button
           onClick={() => setPagedOnly((v) => !v)}
           title="Only alerts that were sent to Datadog"
-          className={`text-xs px-3 py-1.5 rounded border ${pagedOnly
+          aria-pressed={pagedOnly}
+          className={`text-xs px-3 py-1.5 rounded-lg border ${pagedOnly
             ? 'bg-violet-500/15 text-violet-300 border-violet-500/30'
-            : 'text-gray-400 border-gray-700 hover:border-gray-500'}`}
+            : 'text-gray-400 border-gray-800 bg-gray-900 hover:border-gray-700'}`}
         >Paged only</button>
 
         {/* Status filter: Active / Resolved / All */}
-        <div className="ml-auto inline-flex rounded-lg border border-gray-700 overflow-hidden">
+        <div role="group" aria-label="Status" className="ml-auto inline-flex bg-gray-900 border border-gray-800 rounded-lg p-0.5">
           {STATUSES.map((s) => (
-            <button
-              key={s.key}
-              onClick={() => setStatus(s.key)}
-              className={`text-xs px-3 py-1.5 border-l first:border-l-0 border-gray-700 ${
-                status === s.key
-                  ? 'bg-brand-600/20 text-brand-400'
-                  : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'
-              }`}
-            >{s.label}</button>
+            <button key={s.key} aria-pressed={status === s.key} onClick={() => setStatus(s.key)}
+              className={`text-xs px-3 py-1 rounded-md ${status === s.key ? 'bg-[#262d3a] text-gray-100' : 'text-gray-400 hover:text-gray-200'}`}>
+              {s.label}
+            </button>
           ))}
         </div>
       </div>
@@ -414,91 +461,104 @@ export default function Alerts() {
       {pagedOnly && <DatadogSendBanner />}
 
       {/* Table */}
-      <div className="card">
+      <div className="card px-2 pt-3 pb-2">
         {isError ? (
           <ErrorState what="alerts" error={error} onRetry={() => refetch()} />
         ) : isLoading ? (
-          <p className="text-gray-500 text-sm">Loading...</p>
+          <p className="text-gray-500 text-sm px-3 py-4">Loading…</p>
         ) : alerts.length === 0 ? (
-          <p className="text-gray-500 text-sm py-4 text-center">No alerts found</p>
+          <p className="text-gray-400 text-sm py-6 text-center">No alerts match these filters.</p>
         ) : (
           <>
             <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full text-[13px]">
                 <thead>
-                  <tr className="border-b border-gray-700/50 bg-gray-800/40">
-                    <th className="w-8" />
+                  <tr className="border-b border-gray-800">
+                    <th className="w-8" aria-label="Expand" />
                     <SortHeader label="Severity" field="severity" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
                     <SortHeader label="Array" field="array_name" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
-                    <SortHeader label="Vendor" field="vendor" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
-                    <SortHeader label="Event" field="event" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
-                    <SortHeader label="Component" field="component_name" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
+                    <SortHeader label="Event" field="event" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} className="w-[38%]" />
                     <SortHeader label="Occurrences" field="event_occurrences" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
-                    <SortHeader label="Reported (array)" field="opened" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
-                    <SortHeader label="Seen (platform)" field="last_seen" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
+                    <SortHeader label="Opened" field="opened" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
+                    <SortHeader label="Last seen" field="last_seen" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
                     {showResolved && <SortHeader label="Resolved" field="closed" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />}
-                    <th className="px-3 py-2 text-left text-xs text-gray-500 uppercase tracking-wide whitespace-nowrap"
-                        title="Open → resolved, or open so far for an active alert">Duration</th>
-                    <th className="px-3 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">
+                    <th scope="col" className="px-3 pb-2 pt-1 text-left text-[11px] font-medium text-gray-500 uppercase tracking-[.04em]">
                       <span className="inline-flex items-center gap-1">
                         Paged
                         <button
                           onClick={() => setShowDdHelp((v) => !v)}
                           className={`hover:text-gray-300 ${showDdHelp ? 'text-violet-300' : ''}`}
+                          aria-label="When does an alert open a ticket?"
                           title="When does an alert open a ticket? An alert pages only if Datadog paging is on and it matches the paging scope in Settings → Datadog (vendor × location, severity, not muted). Datadog then opens the ServiceNow incident. Click for details."
                         ><HelpCircle size={12} /></button>
                       </span>
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-800/50">
+                <tbody>
                   {alerts.map((alert) => {
                     const occ = alert.event_occurrences ?? alert.occurrence_count ?? 1
+                    const n = alert.component_count ?? 1
                     const isOpen = expanded === alert.id
                     return (
                       <Fragment key={alert.id}>
-                        <tr
-                          className="hover:bg-gray-800/30 cursor-pointer"
-                          onDoubleClick={() => toggle(alert.id)}
-                        >
-                          <td className="px-2 py-2 text-gray-500" onClick={(e) => { e.stopPropagation(); toggle(alert.id) }}>
-                            {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        <tr className="border-b border-[#1f242d] hover:bg-gray-800/30 cursor-pointer align-top" onDoubleClick={() => toggle(alert.id)}>
+                          <td className="pl-2 pr-1 py-2.5 text-gray-500">
+                            <button onClick={(e) => { e.stopPropagation(); toggle(alert.id) }} aria-expanded={isOpen}
+                                    aria-label={isOpen ? 'Collapse' : 'Expand'} className="hover:text-gray-200">
+                              {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                            </button>
                           </td>
-                          <td className="px-4 py-2">
-                            <span className={`text-xs font-medium px-2 py-0.5 rounded border ${severityBg(alert.severity)}`}>
-                              {alert.severity}
+                          <td className="px-3 py-2.5"><SeverityLabel severity={alert.severity} /></td>
+                          <td className="px-3 py-2.5 whitespace-nowrap">
+                            <span className="font-mono text-gray-100">{alert.array_name}</span>
+                            <span className="block text-[11.5px] text-gray-500">{vendorName(alert.vendor)}</span>
+                          </td>
+                          <td className="px-3 py-2.5 max-w-0 w-[38%]">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <span className="text-gray-200 truncate" title={alert.event || ''}>{alert.event || '—'}</span>
+                              {isGrouped && n > 1 && (
+                                <span className="shrink-0 text-[11px] text-gray-300 bg-[#1f2530] rounded-full px-2 py-px tabular-nums"
+                                      title={`${n} open instances of this event on this array (different components); expand to list them`}>
+                                  {n} instances
+                                </span>
+                              )}
+                            </span>
+                            <span className="block text-[11.5px] text-gray-500 truncate" title={alert.component_name || ''}>
+                              {isGrouped && n > 1 ? `latest: ${alert.component_name || alert.component_type || '—'}` : (alert.component_name || alert.component_type || '—')}
                             </span>
                           </td>
-                          <td className="px-4 py-2 font-mono text-xs text-gray-200">{alert.array_name}</td>
-                          <td className="px-4 py-2 text-xs"><VendorBadge vendor={alert.vendor} /></td>
-                          <td className="px-4 py-2 text-xs text-gray-300 max-w-xs truncate" title={alert.event || ''}>{alert.event || '—'}</td>
-                          <td className="px-4 py-2 text-xs text-gray-400 max-w-[12rem] truncate" title={alert.component_name || ''}>{alert.component_name || '—'}</td>
-                          <td className="px-4 py-2 text-xs text-right">
+                          <td className="px-3 py-2.5 text-right tabular-nums">
                             {occ > 1
-                              ? <span className="inline-flex items-center gap-1 text-amber-400 font-medium" title="Times this event occurred on this array">
-                                  <Repeat size={11} />{occ}×
+                              ? <span className="inline-flex items-center gap-1 text-gray-200" title="Times this event occurred on this array">
+                                  <Repeat size={11} className="text-gray-500" aria-hidden />{occ.toLocaleString()}×
                                 </span>
                               : <span className="text-gray-500">1×</span>}
                           </td>
-                          <td className="px-4 py-2 text-xs text-gray-400 whitespace-nowrap" title={alert.opened || ''}>{fmtTs(alert.opened)}</td>
-                          <td className="px-4 py-2 text-xs text-gray-500 whitespace-nowrap" title={alert.collected_at || alert.last_seen || ''}>{fmtTs(alert.last_seen || alert.collected_at)}</td>
+                          <td className="px-3 py-2.5 whitespace-nowrap tabular-nums" title={alert.opened || ''}>
+                            <span className="text-gray-300">{fmtTs(alert.opened)}</span>
+                            <span className="block text-[11.5px] text-gray-500"
+                                  title="Open → resolved, or open so far for an active alert">
+                              {alert.resolved ? 'lasted' : 'open'} {fmtDuration(alert.opened, alert.closed, !alert.resolved)}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-gray-400 whitespace-nowrap tabular-nums" title={alert.collected_at || alert.last_seen || ''}>
+                            {fmtTs(alert.last_seen || alert.collected_at)}
+                          </td>
                           {showResolved && (
-                            <td className="px-4 py-2 text-xs whitespace-nowrap" title={alert.closed || ''}>
+                            <td className="px-3 py-2.5 whitespace-nowrap tabular-nums" title={alert.closed || ''}>
                               {alert.resolved
-                                ? <span className="text-green-400/80">{fmtTs(alert.closed)}</span>
+                                ? <span className="text-[#53c556]">{fmtTs(alert.closed)}</span>
                                 : <span className="text-gray-600">—</span>}
                             </td>
                           )}
-                          <td className="px-3 py-2 text-xs text-gray-400 whitespace-nowrap tabular-nums">
-                            {fmtDuration(alert.opened, alert.closed, !alert.resolved)}
-                          </td>
-                          <td className="px-3 py-2 text-xs">
+                          <td className="px-3 py-2.5">
                             {alert.datadog_paged
                               ? <DatadogPagedCell alert={alert} />
                               : <span className="text-gray-600">—</span>}
                           </td>
                         </tr>
-                        {isOpen && <AlertDetail alert={alert} colSpan={COLS} />}
+                        {isOpen && <AlertDetail alert={alert} colSpan={COLS} grouped={isGrouped} />}
                       </Fragment>
                     )
                   })}

@@ -13,6 +13,10 @@ export const alertsApi = {
     offset?: number
     sort_by?: string
     sort_dir?: string
+    /** exact event name */
+    event?: string
+    /** Active view only: 'event' = one row per array + event (component_count on each) */
+    group?: 'event'
   }) =>
     apiClient.get<PaginatedResponse<Alert>>('/alerts', { params }).then((r) => r.data),
 }
