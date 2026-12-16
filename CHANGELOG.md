@@ -289,6 +289,22 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Capacity since 2020** (#161). The Capacity page has a new panel with month-end used,
+  usable and effective usable back to February 2020, for the whole fleet or one array. ORBITS's
+  own history starts in June 2026; the earlier months come from the storage-ops platform's daily
+  pool capacity (`stormart."FactDailyPoolCap"`, mapped to arrays through `DimStorageFinance`).
+  - Each array's history is scaled by the median ratio between ORBITS and the platform over the
+    last 30 days, so the series ends at ORBITS's own numbers (HPE usable is ~1.3–1.45× the
+    platform's, most other vendors ~1.0).
+  - An array is left out, with the reason shown, when it overlaps ORBITS on fewer than 7 days,
+    the ratio is unstable, its used and usable factors differ by more than 1.5× (used is counted
+    differently), or the scaled history would exceed 115 % used. Smaller overshoots are capped
+    at 100 %.
+  - Duplicate pool rows are counted once and dates before 2020 dropped. A gap of up to 6 months
+    in the source feed is bridged with the last value and flagged (e.g. StorageGRID, Jun–Oct 2026).
+  - A yearly table separates like-for-like growth from arrays that first appear in the data
+    that year, so onboarding does not read as growth.
+  - New `GET /api/v1/analytics/long-history[?array=]` (Postgres only, cached 12 h).
 - **Replication health page** (#160). Storage → **Replication** lists every replication
   relationship the storage-ops platform loads into `stormart`, worst first: Oracle ZFS projects
   (`zfs_fact_replication_status`), Pure pod replica links (`pure_fact_replica_link_lag`, each link

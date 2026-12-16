@@ -26,6 +26,7 @@ import {
 } from '@/utils/capacity'
 import CapacityReserveInfo from '@/components/common/CapacityReserveInfo'
 import Pure1LicensesPanel from '@/components/lifecycle/Pure1LicensesPanel'
+import LongHistoryPanel from '@/components/capacity/LongHistoryPanel'
 
 
 const TREND_RANGES = [
@@ -1092,6 +1093,7 @@ export default function Capacity() {
           {/* ── Capacity Trends ─────────────────────────────────────────── */}
           <FleetGrowthSummary />
           <FleetTrendChart />
+          <LongHistoryPanel />
 
           <ForecastPanel arrays={arrayList} />
 

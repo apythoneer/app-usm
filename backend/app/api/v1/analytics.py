@@ -1417,3 +1417,17 @@ def _fetch_fleet_overview() -> List[dict]:
                 "hosts": int(r.get("hosts") or 0),
             })
         return out
+
+
+@router.get("/long-history")
+async def long_history(array: Optional[str] = Query(None, max_length=128)):
+    """Month-end usable / used capacity since 2020 (storage-ops platform's daily pool
+    capacity, calibrated to ORBITS per array): the fleet, or one array with ?array=."""
+    from fastapi import HTTPException
+    from app.services import capacity_long_history
+    if not is_postgres():
+        raise HTTPException(503, "Capacity history since 2020 needs the Postgres database (DB_ENGINE=postgres)")
+    try:
+        return await run_in_threadpool(capacity_long_history.view, array)
+    except Exception as e:
+        raise HTTPException(502, f"Capacity history query failed: {type(e).__name__}: {str(e)[:200]}")
