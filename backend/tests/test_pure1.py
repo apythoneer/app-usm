@@ -94,8 +94,12 @@ def test_lifecycle_items_dedupe_and_horizon():
     from app.api.v1 import lifecycle
     subs = pure1.subscription_rows(SUBS + [{"id": "s3", "name": "00179285", "service": "Evergreen//One",
                                             "expiration_date": ms(2027, 2, 6)}])
+    # cbs-b: a Cloud Block Store array on the active subscription whose only contract
+    # predates it; the subscription covers it, so no expired support item.
+    cbs_b = {"name": "cbs-b", "array": {"model": "CBS-V20MP2R2"}, "subscription": {"name": "00179285"}}
+    contracts = CONTRACTS + [{"resource": {"name": "cbs-b"}, "start_date": ms(2023, 1, 1), "end_date": ms(2025, 2, 1)}]
     data = {"pure1_subscriptions": subs, "pure1_licenses": pure1.license_rows(LICS),
-            "pure1_assets": pure1.asset_rows(ASSETS, CONTRACTS, ["cbs-a", "xl-1"])}
+            "pure1_assets": pure1.asset_rows(ASSETS + [cbs_b], contracts, ["cbs-a", "cbs-b", "xl-1"])}
     saved = pure1.read_all
     pure1.read_all = lambda: data
     try:
@@ -114,8 +118,9 @@ def test_lifecycle_items_dedupe_and_horizon():
     assert not any("00142660" in s for _, s in by_item)
     forever = by_item[("license", "Pure1 subscription 00173880")]
     assert forever["level"] == "critical" and forever["days_left"] == 13
-    # cbs-a's support ends with its subscription: not repeated; xl-1's expired contract is listed
+    # cbs-a's support ends with its subscription: not repeated; xl-1 (no subscription) is listed
     assert ("support", "cbs-a") not in by_item
+    assert ("support", "cbs-b") not in by_item                          # covered by its subscription
     xl = by_item[("support", "xl-1")]
     assert xl["level"] == "expired" and xl["array_name"] == "xl-1"
 

@@ -30,6 +30,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
+- **No false "expired support" for Pure Cloud Block Store arrays (#155).** Pure1 still lists
+  the pre-subscription support contracts of five CBS arrays (ended 312–684 days ago), and
+  *Expiring soon* showed each as expired. A support contract is now hidden when the array's
+  Evergreen subscription runs at least as long. Arrays without a subscription (IDCSWING)
+  are still listed.
 - **HPE alerts no longer time out on busy arrays.** The event-log pull that carries HPE alerts
   takes 60–90s on busy arrays (09rw ≈ 49k events in ~88s; 3vbe ~60s), longer than the
   client's 60s read timeout, so 3vbe and five EKS arrays (01cg, 09rw, 03g8, 05k6, 02yl)
