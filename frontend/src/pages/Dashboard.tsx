@@ -43,7 +43,7 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="flex flex-col gap-[18px] max-w-[1600px]">
+    <div className="flex flex-col gap-[18px]">
       <header className="flex flex-wrap items-end justify-between gap-3.5">
         <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-semibold tracking-tight text-gray-100">Fleet overview</h1>

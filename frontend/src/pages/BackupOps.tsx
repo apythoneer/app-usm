@@ -359,10 +359,10 @@ export default function BackupOps() {
         <div>
           <h1 className="text-xl font-semibold text-white inline-flex items-center gap-2">
             <DatabaseBackup size={20} className="text-brand-400" aria-hidden />
-            Backup Operations
+            Commvault backups
           </h1>
           <p className="text-xs text-gray-500 mt-0.5">
-            Commvault backup jobs (CommServe uscomvlt1), loaded by the cvlt-backup-summary pipeline
+            Backup jobs and server coverage from CommServe uscomvlt1, loaded by the cvlt-backup-summary pipeline
           </p>
         </div>
         <PipelineStatus />
