@@ -305,6 +305,22 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     cached 30 min).
   - First run: 2,404 quotas with a hard limit; 16 Critical (2 over their limit, one at 277%;
     one Informatica CVO share full in about 5 days), 48 Warning.
+- **Object storage page** (#162). Storage → **Object storage** shows every StorageGRID grid the
+  storage-ops platform collects, including **Lumen-GP**, which ORBITS does not monitor (its admin
+  nodes are disabled in the inventory): 1.74 PiB of data, 20 tenants.
+  - One card per grid: data vs total, share of the licensed capacity, the last 30 days' change
+    and the month it fills at that rate, tenants and buckets, ILM backlog and lost objects.
+  - Tenants, worst first: used vs quota, 30-day change, the month the quota fills, objects;
+    each expands to its buckets (versioning, region, 30-day change). Critical at
+    `TENANT_QUOTA_CRIT_PCT` (90) or full within `TENANT_FULL_CRIT_DAYS` (30); Warning at
+    `TENANT_QUOTA_WARN_PCT` (80) or within `TENANT_FULL_WARN_DAYS` (90). Tenants without a quota
+    (Commvault targets, FabricPool tiers) are not rated.
+  - The Overview's *Needs attention* lists tenants over threshold, the sidebar counts critical
+    ones, and a StorageGRID array's Fleet panel links to its grid's tenants.
+  - New `GET /api/v1/object-storage` (Postgres only, cached 15 min). Tenant descriptions are
+    not read.
+  - First run: the CRX Archive tenant is at 81% of its quota (Warning); the DDC1 grid grew
+    177 TiB in 30 days (Commvault DDC1) and fills around May 2027 at that rate.
 - **Capacity since 2020** (#161). The Capacity page has a new panel with month-end used,
   usable and effective usable back to February 2020, for the whole fleet or one array. ORBITS's
   own history starts in June 2026; the earlier months come from the storage-ops platform's daily
