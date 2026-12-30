@@ -5,6 +5,7 @@ import { X, Search, ChevronDown, ChevronUp, Bell, Cpu, Layers, Info } from 'luci
 import { clsx } from 'clsx'
 import { arraysApi } from '@/api/arrays'
 import { replicationApi } from '@/api/replication'
+import { quotasApi, systemsFor } from '@/api/quotas'
 import type { FleetArray, ArrayTableRow } from '@/api/types'
 import { ago, fmtDateTime, fmtDay } from '@/utils/time'
 import { formatBytes, vendorName } from '@/utils/formatters'
@@ -169,6 +170,13 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
   const { data: repl } = useQuery({ queryKey: ['replication'], queryFn: replicationApi.list, staleTime: 5 * 60_000, retry: false, enabled: replicates })
   const rel = (repl?.items ?? []).filter((i) => [i.source, i.target].some((n) => n?.toLowerCase() === a.name.toLowerCase()))
   const relBad = rel.filter((i) => i.level !== 'healthy')
+  // NAS tree quotas (NetApp / Dell Unity); shared with the NAS quotas page and the Overview.
+  const nas = ['netapp', 'dell'].includes(a.vendor.toLowerCase()) && !(a.model ?? '').toLowerCase().includes('storagegrid')
+  const { data: quotaSum } = useQuery({ queryKey: ['quota-summary'], queryFn: quotasApi.summary, staleTime: 5 * 60_000, retry: false, enabled: nas })
+  const qsys = systemsFor(quotaSum, a.name)
+  const qn = qsys.reduce((n, s) => n + s.quotas, 0)
+  const qbad = qsys.reduce((n, s) => n + s.critical + s.warning, 0)
+  const qcrit = qsys.reduce((n, s) => n + s.critical, 0)
   const h = healthOf(a, row)
   const pct = pctOf(a, reserve)
   const eff = a.cap_effective ?? a.cap_total * (1 - reserve / 100)
@@ -185,6 +193,11 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
       <button onClick={() => navigate(`/replication?array=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400"
               style={relBad.length ? { color: relBad.some((i) => i.level === 'critical') ? '#f06a6b' : '#fbb315' } : undefined}>
         {rel.length} relationship{rel.length === 1 ? '' : 's'}{relBad.length ? ` · ${relBad.length} need${relBad.length === 1 ? 's' : ''} attention` : ' · in sync'}
+      </button>)] as [string, React.ReactNode]] : []),
+    ...(qsys.length ? [['Tree quotas', (
+      <button onClick={() => navigate(`/quotas?system=${encodeURIComponent(qsys[0].name)}${qbad ? '' : '&level=limited'}`)} className="hover:text-brand-400"
+              style={qbad ? { color: qcrit ? '#f06a6b' : '#fbb315' } : undefined}>
+        {qn.toLocaleString()} quota{qn === 1 ? '' : 's'}{qbad ? ` · ${qbad} near or at the limit` : ' · all within limits'}
       </button>)] as [string, React.ReactNode]] : []),
     ['Lifecycle', a.eol ? `${EOL_LABELS[a.eol] ?? 'End of life'}${a.eosl_date ? ` · EOSL ${a.eosl_date}` : ''}` : a.eosl_date ? `Active · EOSL ${a.eosl_date}` : 'Active'],
     ['Last collected', a.collected_at

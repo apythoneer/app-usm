@@ -214,6 +214,12 @@ class Settings(BaseSettings):
     # and pauses Warning regardless of lag.
     replication_lag_warn_hours: float = Field(default=6, alias="REPLICATION_LAG_WARN_HOURS")
     replication_lag_crit_hours: float = Field(default=24, alias="REPLICATION_LAG_CRIT_HOURS")
+    # NAS tree quotas (NAS quotas page): share of the hard limit used, or days until the
+    # last 30 days' change fills it.
+    nas_quota_warn_pct: float = Field(default=90, alias="NAS_QUOTA_WARN_PCT")
+    nas_quota_crit_pct: float = Field(default=98, alias="NAS_QUOTA_CRIT_PCT")
+    nas_quota_full_warn_days: int = Field(default=60, alias="NAS_QUOTA_FULL_WARN_DAYS")
+    nas_quota_full_crit_days: int = Field(default=14, alias="NAS_QUOTA_FULL_CRIT_DAYS")
 
     # Collector intervals (seconds)
     metrics_interval: int = Field(default=300, alias="METRICS_INTERVAL")

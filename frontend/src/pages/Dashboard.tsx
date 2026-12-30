@@ -8,6 +8,7 @@ import { lifecycleApi } from '@/api/lifecycle'
 import { backupApi } from '@/api/backup'
 import { schedulerApi, collectorReach } from '@/api/scheduler'
 import { replicationApi } from '@/api/replication'
+import { quotasApi } from '@/api/quotas'
 import { fmtDateTime } from '@/utils/time'
 import KpiTiles from '@/components/overview/KpiTiles'
 import CapacityChart from '@/components/overview/CapacityChart'
@@ -29,6 +30,7 @@ export default function Dashboard() {
   const backupQ = useQuery({ queryKey: ['backup', 'status'], queryFn: backupApi.status, retry: false })
   const schedQ = useQuery({ queryKey: ['scheduler'], queryFn: schedulerApi.status })
   const replQ = useQuery({ queryKey: ['replication'], queryFn: replicationApi.list, staleTime: 5 * 60_000, retry: false })
+  const quotaQ = useQuery({ queryKey: ['quota-summary'], queryFn: quotasApi.summary, staleTime: 5 * 60_000, retry: false })
   const [exporting, setExporting] = useState(false)
 
   const fleet = fleetQ.data, rows = rowsQ.data
@@ -79,7 +81,7 @@ export default function Dashboard() {
 
       <div className="flex flex-wrap gap-3.5">
         <CapacityChart trend={trendQ.data} />
-        <NeedsAttention fleet={fleet} rows={rows} lifecycle={lifeQ.data} pure1={pure1Q.data} reach={reach} replication={replQ.data} />
+        <NeedsAttention fleet={fleet} rows={rows} lifecycle={lifeQ.data} pure1={pure1Q.data} reach={reach} replication={replQ.data} quotas={quotaQ.data} />
       </div>
 
       <div className="grid gap-3.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))' }}>
