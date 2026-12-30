@@ -4,6 +4,7 @@ import type { ArrayTableRow, FleetStats } from '@/api/types'
 import type { LifecycleResponse, Pure1Response } from '@/api/lifecycle'
 import type { CollectorReach } from '@/api/scheduler'
 import { fmtLag, type ReplicationResponse } from '@/api/replication'
+import type { QuotaSummary } from '@/api/quotas'
 import { vendorName } from '@/utils/formatters'
 import { fmtDay } from '@/utils/time'
 import { openArray } from '@/components/arrays/arrayDetail'
@@ -16,9 +17,9 @@ const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warni
 
 /** Overview: the few things to act on today, merged from lifecycle dates, full arrays,
  *  alerts, licences and collector reach, most urgent first. */
-export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication }: {
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas }: {
   fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
-  replication?: ReplicationResponse
+  replication?: ReplicationResponse; quotas?: QuotaSummary
 }) {
   const navigate = useNavigate()
   const items: Item[] = []
@@ -59,6 +60,18 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
       title: <>{replCrit.length} replication relationship{replCrit.length === 1 ? '' : 's'} not keeping up</>,
       sub: `Furthest behind: ${w.name ?? w.kind} on ${w.source ?? 'unknown'}, ${fmtLag(w.lag_seconds)}`,
       go: () => navigate('/replication?level=problems'),
+    })
+  }
+
+  // NAS tree quotas full or about to fill (writes into them fail at the hard limit).
+  const qc = quotas?.counts.critical ?? 0
+  if (qc) {
+    const w = quotas!.worst[0]
+    items.push({
+      rank: 27, status: 'critical', label: 'Critical',
+      title: <>{qc} NAS quota{qc === 1 ? '' : 's'} full or nearly full</>,
+      sub: w ? `Worst: ${w.name} on ${w.system}, ${w.reason.charAt(0).toLowerCase()}${w.reason.slice(1)}` : 'See NAS quotas',
+      go: () => navigate('/quotas'),
     })
   }
 

@@ -289,6 +289,22 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **NAS quotas page** (#163). Storage → **NAS quotas** lists the tree quotas on the NetApp
+  clusters and CVOs (qtrees) and the Dell Unity (trees) that the storage-ops platform collects
+  daily; ORBITS collected no quotas before. Worst first, with used vs the hard limit, the last
+  30 days' change, the month it fills at that rate and file-count use; filter by status and
+  system, search by qtree, SVM, volume or path.
+  - Critical at `NAS_QUOTA_CRIT_PCT` (98) of the hard limit or over it, or full within
+    `NAS_QUOTA_FULL_CRIT_DAYS` (14); Warning at `NAS_QUOTA_WARN_PCT` (90) or within
+    `NAS_QUOTA_FULL_WARN_DAYS` (60). File limits are rated the same way. Soft-only quotas are
+    listed but not rated; tracking-only quotas and default rules are counted, not listed.
+  - Only tree quotas are read: user and group quotas (which name people) are never queried.
+  - The Overview's *Needs attention* and the sidebar count critical quotas; a NetApp or Unity
+    array's Fleet panel shows its quotas (both nodes of an A400 cluster match).
+  - New `GET /api/v1/quotas/summary` and `GET /api/v1/quotas` (filtered, paged; Postgres only,
+    cached 30 min).
+  - First run: 2,404 quotas with a hard limit; 16 Critical (2 over their limit, one at 277%;
+    one Informatica CVO share full in about 5 days), 48 Warning.
 - **Capacity since 2020** (#161). The Capacity page has a new panel with month-end used,
   usable and effective usable back to February 2020, for the whole fleet or one array. ORBITS's
   own history starts in June 2026; the earlier months come from the storage-ops platform's daily

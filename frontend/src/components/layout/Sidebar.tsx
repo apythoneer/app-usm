@@ -6,6 +6,7 @@ import { arraysApi } from '@/api/arrays'
 import { schedulerApi, lastCollection } from '@/api/scheduler'
 import { settingsApi } from '@/api/settings'
 import { replicationApi } from '@/api/replication'
+import { quotasApi } from '@/api/quotas'
 import { ago, parseUtc } from '@/utils/time'
 import SearchBox from './SearchBox'
 import { PAGES } from './nav'
@@ -71,6 +72,8 @@ export default function Sidebar() {
   const version: string | undefined = settings?.version
   const { data: repl } = useQuery({ queryKey: ['replication'], queryFn: replicationApi.list, staleTime: 5 * 60_000, retry: false })
   const replCrit = repl?.counts.critical ?? 0
+  const { data: quota } = useQuery({ queryKey: ['quota-summary'], queryFn: quotasApi.summary, staleTime: 5 * 60_000, retry: false })
+  const quotaCrit = quota?.counts.critical ?? 0
   const last = lastCollection(sched)
   const crit = fleet?.critical_alerts ?? 0
 
@@ -78,6 +81,7 @@ export default function Sidebar() {
     '/fleet': { count: fleet?.total_arrays },
     '/alerts': { count: crit, alert: true, title: crit ? `${crit.toLocaleString()} critical alerts open` : undefined },
     '/replication': { count: replCrit, alert: true, title: replCrit ? `${replCrit} replication relationship${replCrit === 1 ? '' : 's'} critical` : undefined },
+    '/quotas': { count: quotaCrit, alert: true, title: quotaCrit ? `${quotaCrit} NAS quota${quotaCrit === 1 ? '' : 's'} full or nearly full` : undefined },
   }
   const items = (group: string): NavItem[] =>
     PAGES.filter((p) => p.group === group).map((p) => ({ ...p, ...counts[p.to] }))
