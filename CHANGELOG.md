@@ -289,6 +289,23 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **SAN fabric page and host SAN path** (#167). Storage → **SAN fabric** lists fabric alerts from
+  the 350 Brocade and Cisco switches, each with the ORBITS hosts and arrays logged in behind the
+  port (or the switch).
+  - **Alerts:** SFPs past their alarm threshold (Critical) or warning threshold (Warning), on
+    Online ports with a login only. MAPS violations of the last 24 h: frame loss and Class 3
+    timeouts are Critical, the rest Warning. MARGINAL switch health monitors are Warning. Open
+    switch hardware events keep their severity.
+  - **Coverage:** share of ORBITS host WWNs logged into the fabric. **Single-fabric hosts** are
+    hosts with two or more WWNs whose logins all sit on one fabric (no fabric redundancy).
+  - **Host dialog (Hosts page):** new **SAN path** section. Per WWN it shows the switch port it is
+    logged into (state, speed, Rx/Tx optics, alerts), its zones, and the array ports zoned with it.
+  - **Elsewhere:** sidebar badge (critical count), a Needs attention item for critical alerts on
+    ports serving ORBITS arrays, and a **SAN fabric** line in the Fleet array panel.
+  - **API:** `GET /api/v1/san/summary`, `/san/alerts`, `/san/hosts?issue=single_fabric|not_logged_in`
+    and `/san/path?array=&host=`. 15-min cache, Postgres only. Reads the platform's `brocade_*`,
+    `cisco_*` and `ops_switch_hw_event` tables, the array port tables and the Hitachi host-group
+    WWNs, all read-only.
 - **Inventory health page** (#166). Storage → **Inventory health** shows, for every enabled
   array, whether the inventory platform's daily probe runners (AWS `aws-eks`, Azure
   `azure-k8s`) reach it (DNS, ports, TLS, latency), and where the storage inventory sheet
