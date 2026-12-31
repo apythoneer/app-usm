@@ -7,6 +7,7 @@ import { fmtLag, type ReplicationResponse } from '@/api/replication'
 import type { QuotaSummary } from '@/api/quotas'
 import type { PathsSummary } from '@/api/paths'
 import type { ObjectStorageResponse } from '@/api/objectStorage'
+import { zoneLabel, type InventorySummary } from '@/api/inventory'
 import { vendorName } from '@/utils/formatters'
 import { fmtDay } from '@/utils/time'
 import { openArray } from '@/components/arrays/arrayDetail'
@@ -19,6 +20,9 @@ const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warni
 
 /** Overview: the few things to act on today, merged from lifecycle dates, full arrays,
  *  alerts, licences and collector reach, most urgent first. */
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, inventory }: {
+  fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
+  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; inventory?: InventorySummary
 export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, paths }: {
   fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
   replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; paths?: PathsSummary
@@ -117,6 +121,17 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
     })
   }
 
+  // Arrays whose own collector zone can't reach them although another runner can (fix: move zone).
+  const wz = (inventory?.worst ?? []).filter((w) => w.wrong_zone)
+  if (inventory?.wrong_zone) {
+    items.push({
+      rank: 24, status: 'critical', label: 'Critical',
+      title: <>{inventory.wrong_zone} array{inventory.wrong_zone === 1 ? '' : 's'} polled from a zone that can't reach {inventory.wrong_zone === 1 ? 'it' : 'them'}</>,
+      sub: wz[0] ? `${wz[0].array_name}: ${wz[0].reason}` : `See Inventory health (${zoneLabel(inventory.home_zone)} is the home zone)`,
+      go: () => navigate('/inventory'),
+    })
+  }
+
   // Critical alerts.
   const crit = fleet?.critical_alerts ?? 0
   if (crit > 0) {
@@ -141,11 +156,13 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
   const stale = (fleet?.stale_arrays ?? 0) + (fleet?.never_collected_arrays ?? 0)
   if (stale > 0) {
     const partial = reach.filter((r) => r.ok < r.total).map((r) => `${vendorName(r.vendor)} ${r.ok}/${r.total}`)
+    const net = inventory?.offline_explained ?? 0
     items.push({
       rank: 50, status: 'warning', label: 'Warning',
       title: <>{stale} arrays have not reported in {fleet?.freshness_hours ?? 24} h</>,
-      sub: partial.length ? `Collector reach: ${partial.join(', ')}` : `${fleet?.never_collected_arrays ?? 0} never collected`,
-      go: () => navigate('/fleet?view=stale'),
+      sub: net ? `${net} not reachable on the network from any runner${inventory?.offline_reachable ? ` · ${inventory.offline_reachable} reachable (credentials or collector)` : ''}`
+        : partial.length ? `Collector reach: ${partial.join(', ')}` : `${fleet?.never_collected_arrays ?? 0} never collected`,
+      go: () => navigate(net ? '/inventory?view=offline' : '/fleet?view=stale'),
     })
   }
 

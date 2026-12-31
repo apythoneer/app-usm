@@ -6,6 +6,7 @@ import { clsx } from 'clsx'
 import { arraysApi } from '@/api/arrays'
 import { replicationApi } from '@/api/replication'
 import { quotasApi, systemsFor } from '@/api/quotas'
+import { inventoryApi, zoneLabel } from '@/api/inventory'
 import { objectStorageApi } from '@/api/objectStorage'
 import type { FleetArray, ArrayTableRow } from '@/api/types'
 import { ago, fmtDateTime, fmtDay } from '@/utils/time'
@@ -185,6 +186,9 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
   const { data: objs } = useQuery({ queryKey: ['object-storage'], queryFn: objectStorageApi.get, staleTime: 5 * 60_000, retry: false, enabled: isGrid })
   const grid = objs?.grids.find((g) => g.monitored_as?.toLowerCase() === a.name.toLowerCase())
   const gridTenants = grid ? objs!.tenants.filter((t) => t.grid_key === grid.key) : []
+  // Network reach from the inventory platform's runners + storage-sheet drift (shared with Inventory health).
+  const { data: inv } = useQuery({ queryKey: ['inventory'], queryFn: inventoryApi.all, staleTime: 5 * 60_000, retry: false })
+  const ri = inv?.items.find((i) => i.array_name.toLowerCase() === a.name.toLowerCase())
   // Who depends on the array (CMDB servers behind its hosts); the dialog's Apps & owners tab has the detail.
   const { data: deps } = useQuery({
     queryKey: ['hosts', 'cmdb-summary', a.name, ''],
@@ -240,6 +244,13 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
       <button onClick={() => navigate(`/object-storage?grid=${encodeURIComponent(grid.key.split(':').pop() ?? '')}`)} className="hover:text-brand-400">
         {gridTenants.length} tenant{gridTenants.length === 1 ? '' : 's'} · {grid.buckets ?? 0} bucket{grid.buckets === 1 ? '' : 's'}
         {grid.full_date ? ` · full by ${new Date(grid.full_date).toLocaleDateString([], { month: 'short', year: 'numeric', timeZone: 'UTC' })}` : ''}
+      </button>)] as [string, React.ReactNode]] : []),
+    ...(ri && ri.verdict !== 'unprobed' ? [['Network reach', (
+      <button onClick={() => navigate(`/inventory?view=all&q=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400 text-right"
+              style={ri.reach_level === 'critical' ? { color: '#f06a6b' } : undefined} title={ri.reason}>
+        {ri.verdict === 'none' ? 'Unreachable from every runner' : ri.wrong_zone ? `Wrong zone: only ${ri.probes.filter((p) => p.reachable).map((p) => zoneLabel(p.zone)).join(', ')} reaches it`
+          : ri.verdict === 'all' ? `From ${ri.probes.map((p) => zoneLabel(p.zone)).join(' and ')}` : `From ${ri.probes.filter((p) => p.reachable).map((p) => zoneLabel(p.zone)).join(', ')} only`}
+        {ri.drift_open ? <span style={{ color: '#fbb315' }}> · {ri.drift_open} sheet difference{ri.drift_open === 1 ? '' : 's'}</span> : ''}
       </button>)] as [string, React.ReactNode]] : []),
     ['Lifecycle', a.eol ? `${EOL_LABELS[a.eol] ?? 'End of life'}${a.eosl_date ? ` · EOSL ${a.eosl_date}` : ''}` : a.eosl_date ? `Active · EOSL ${a.eosl_date}` : 'Active'],
     ['Last collected', a.collected_at

@@ -9,6 +9,7 @@ import { replicationApi } from '@/api/replication'
 import { quotasApi } from '@/api/quotas'
 import { pathsApi } from '@/api/paths'
 import { objectStorageApi } from '@/api/objectStorage'
+import { inventoryApi } from '@/api/inventory'
 import { ago, parseUtc } from '@/utils/time'
 import SearchBox from './SearchBox'
 import { PAGES } from './nav'
@@ -78,6 +79,8 @@ export default function Sidebar() {
   const quotaCrit = quota?.counts.critical ?? 0
   const { data: objs } = useQuery({ queryKey: ['object-storage'], queryFn: objectStorageApi.get, staleTime: 5 * 60_000, retry: false })
   const tenantCrit = objs?.counts.critical ?? 0
+  const { data: inv } = useQuery({ queryKey: ['inventory-summary'], queryFn: inventoryApi.summary, staleTime: 5 * 60_000, retry: false })
+  const invCrit = inv?.counts.critical ?? 0
   const { data: paths } = useQuery({ queryKey: ['paths-summary'], queryFn: pathsApi.summary, staleTime: 5 * 60_000, retry: false })
   const pathCrit = paths?.available ? paths.counts.critical : 0
   const last = lastCollection(sched)
@@ -90,6 +93,7 @@ export default function Sidebar() {
     '/paths': { count: pathCrit, alert: true, title: pathCrit ? `${pathCrit} host${pathCrit === 1 ? '' : 's'} with one path to the array` : undefined },
     '/quotas': { count: quotaCrit, alert: true, title: quotaCrit ? `${quotaCrit} NAS quota${quotaCrit === 1 ? '' : 's'} full or nearly full` : undefined },
     '/object-storage': { count: tenantCrit, alert: true, title: tenantCrit ? `${tenantCrit} StorageGRID tenant${tenantCrit === 1 ? '' : 's'} at or near quota` : undefined },
+    '/inventory': { count: invCrit, alert: true, title: invCrit ? `${invCrit} array${invCrit === 1 ? '' : 's'} unreachable or in the wrong collector zone` : undefined },
   }
   const items = (group: string): NavItem[] =>
     PAGES.filter((p) => p.group === group).map((p) => ({ ...p, ...counts[p.to] }))
