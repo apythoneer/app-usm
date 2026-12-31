@@ -220,6 +220,9 @@ class Settings(BaseSettings):
     nas_quota_crit_pct: float = Field(default=98, alias="NAS_QUOTA_CRIT_PCT")
     nas_quota_full_warn_days: int = Field(default=60, alias="NAS_QUOTA_FULL_WARN_DAYS")
     nas_quota_full_crit_days: int = Field(default=14, alias="NAS_QUOTA_FULL_CRIT_DAYS")
+    # Hitachi pool subscription (provisioned / logical capacity): host paths page
+    hitachi_pool_sub_warn_pct: float = Field(default=85, alias="HITACHI_POOL_SUB_WARN_PCT")
+    hitachi_pool_sub_crit_pct: float = Field(default=100, alias="HITACHI_POOL_SUB_CRIT_PCT")
     # StorageGRID tenant quotas (Object storage page): share of the quota used, or days
     # until the last 30 days' trend fills it.
     tenant_quota_warn_pct: float = Field(default=80, alias="TENANT_QUOTA_WARN_PCT")
