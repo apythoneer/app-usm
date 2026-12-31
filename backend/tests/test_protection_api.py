@@ -46,6 +46,10 @@ class Cur:
 
 
 ANSWERS = {
+    "max(collected_at)": [  # tk, when the platform last listed the array (daily); other arrays: none
+        ("pure:psdnpa040", ago(1)), ("pure:psompa03b", ago(15)), ("pure:pslist-stale", ago(96)),
+        ("hpe:003m", ago(1)),
+    ],
     "managed_arrays": [("PSDNPA040", 1), ("003M", 1), ("HVOMP5512", 1), ("ddc-a400-cluster-mgmt.corp.intranet", 1),
                        ("emmdp0328", 1), ("orbfp4380-c1", 1)],
     "volumes_cache": [  # array, vendor, volume, size, hosts, host_groups
@@ -62,6 +66,10 @@ ANSWERS = {
         ("pure:psdnpa040", "off-01", TIB, ago(400), 1, "pg-off", False, None, ago(5000)),             # pgroup off
         ("pure:psdnpa040", "manual-01", TIB, ago(10), 3, None, False, None, ago(5000)),               # app-driven
         ("pure:psdnpa040", "brand-new", TIB, None, 0, "pg-ora", True, 6 * H, ago(5)),                 # new
+        # listed 15 h ago, newest snapshot 2 h before that: fine, although 17 h have passed
+        ("pure:psompa03b", "erp-01", TIB, ago(17), 40, "pg-erp", True, 6 * H, ago(5000)),
+        # this array's listing stalled 4 days ago: judged against the clock again
+        ("pure:pslist-stale", "stale-list-01", TIB, ago(98), 40, "pg-erp", True, 6 * H, ago(5000)),
     ],
     "stormart.ontap_dim_volume": [  # tk, svm, volume, size, policy, arp, created
         ("ontap:ddc-a400-cluster", "svm1", "home", 5 * TIB, "Daily-Snapshot-Policy", "disabled", ago(9000)),
@@ -120,7 +128,7 @@ def by_vol(out):
 def test_pure_schedules():
     v = by_vol(_collect())
     assert v["ora1/data-00"]["level"] == "critical"
-    assert v["ora1/data-00"]["reason"] == "Scheduled every 6 h, but last snapshot 30 h ago"
+    assert v["ora1/data-00"]["reason"] == "Scheduled every 6 h, but last snapshot 29 h before the last collection"
     assert v["ora1/data-00"]["policy"] == "pg-ora (every 6 h)" and v["ora1/data-00"]["array_name"] == "PSDNPA040"
     assert v["web1/data-00"]["level"] == "ok"
     assert v["scratch-01"]["level"] == "warning" and v["scratch-01"]["reason"].startswith("Not in a protection group")
@@ -129,12 +137,23 @@ def test_pure_schedules():
     assert v["brand-new"]["level"] == "ok" and v["brand-new"]["reason"] == "New volume"
 
 
+def test_judged_at_daily_collection():
+    v = by_vol(_collect())
+    assert v["erp-01"]["level"] == "ok" and v["erp-01"]["reason"] == "Every 6 h, last snapshot 2 h before the last collection"
+    assert v["erp-01"]["age_hours"] > 16 and v["erp-01"]["collected_at"]           # the real age is still shown
+    assert v["stale-list-01"]["level"] == "critical" and v["stale-list-01"]["reason"].endswith("4 d ago")
+    assert "22 d before the last collection" in v["billdb_data-00"]["reason"]      # HPE too
+    assert v["fs:CABS"]["collected_at"] is None                                    # no listing time: clock
+    out = _collect(dict(ANSWERS, **{"max(collected_at)": RuntimeError("timeout")}))
+    assert out["sources"]["pure"] == "ok" and by_vol(out)["erp-01"]["level"] == "critical"   # falls back to clock
+
+
 def test_other_vendors():
     v = by_vol(_collect())
     assert v["svm1:home"]["level"] == "ok" and v["svm1:scratch"]["level"] == "warning"
     assert v["svm1:home"]["array_name"] == "ddc-a400-cluster-mgmt.corp.intranet"   # A400 "-mgmt" entry
     assert v["svm1:scratch"]["anti_ransomware"] == "disabled"
-    assert v["billdb_data-00"]["level"] == "warning" and "22 d ago" in v["billdb_data-00"]["reason"]
+    assert v["billdb_data-00"]["level"] == "warning" and "22 d" in v["billdb_data-00"]["reason"]
     assert v["app_data-00"]["level"] == "none" and v["app_data-00"]["policy"] == "Remote copy rcg-app"
     assert v["old_data-00"]["level"] == "none" and "old snapshot" in v["old_data-00"]["reason"]
     assert v["fresh_data-00"]["level"] == "ok" and v["fresh_data-00"]["array_name"] == "003M"
@@ -147,7 +166,7 @@ def test_other_vendors():
 
 def test_counts_order_and_cmdb():
     out = _collect()
-    assert out["counts"] == {"critical": 1, "warning": 6, "none": 3, "ok": 9}
+    assert out["counts"] == {"critical": 2, "warning": 6, "none": 3, "ok": 10}
     levels = [i["level"] for i in out["items"]]
     assert levels == sorted(levels, key=api.LEVEL_ORDER.get)
     first = out["items"][0]
@@ -191,7 +210,7 @@ def test_endpoint_filters_and_off_postgres():
         assert {i["volume"] for i in call(level="all", sox=True)["items"]} == {"ora1/data-00", "billdb_data-00"}
         assert [i["volume"] for i in call(q="bill")["items"]] == ["ora1/data-00", "billdb_data-00"]
         assert call(level="all", array="hvomp5512")["total"] == 2
-        assert call(level="all", limit=2, offset=1)["items"][0]["level"] == "warning"
+        assert call(level="all", limit=2, offset=2)["items"][0]["level"] == "warning"
         s = asyncio.run(api.protection_summary())
         assert "items" not in s and s["worst"][0]["volume"] == "ora1/data-00" and s["thresholds"]["stale_hours"] == 48
     finally:
