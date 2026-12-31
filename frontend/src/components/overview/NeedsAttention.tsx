@@ -10,6 +10,7 @@ import type { ObjectStorageResponse } from '@/api/objectStorage'
 import type { SanSummary } from '@/api/san'
 import { zoneLabel, type InventorySummary } from '@/api/inventory'
 import type { ProtectionSummary } from '@/api/protection'
+import type { BackupInsights } from '@/api/backup'
 import { vendorName } from '@/utils/formatters'
 import { fmtDay } from '@/utils/time'
 import { openArray } from '@/components/arrays/arrayDetail'
@@ -22,10 +23,11 @@ const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warni
 
 /** Overview: the few things to act on today, merged from lifecycle dates, full arrays,
  *  alerts, licences and collector reach, most urgent first. */
-export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, paths, san, inventory, protection }: {
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, paths, san, inventory, protection, backup }: {
   fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
   replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse
   paths?: PathsSummary; san?: SanSummary; inventory?: InventorySummary; protection?: ProtectionSummary
+  backup?: BackupInsights
 }) {
   const navigate = useNavigate()
   const items: Item[] = []
@@ -151,6 +153,35 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
       title: <>{n} SOX volume{n === 1 ? '' : 's'} without working snapshots</>,
       sub: 'No snapshot schedule or policy, or snapshots stopped',
       go: () => navigate('/snapshots?view=warning&sox=1'),
+    })
+  }
+
+  // Commvault disk libraries near full or filling fast (the API rates them).
+  for (const lvl of ['critical', 'warning'] as const) {
+    const libs = (backup?.libraries?.items ?? []).filter((l) => l.level === lvl)
+    if (!libs.length) continue
+    const w = [...libs].sort((a, b) => (b.used_pct ?? 0) - (a.used_pct ?? 0))[0]
+    items.push({
+      rank: lvl === 'critical' ? 23 : 44, status: lvl, label: LABEL[lvl],
+      title: libs.length === 1
+        ? <>Backup disk library {w.name} {w.used_pct != null ? `${w.used_pct.toFixed(0)}% full` : 'filling'}</>
+        : <>{libs.length} backup disk libraries near full</>,
+      sub: libs.length === 1 ? w.reason : `Fullest: ${w.name}${w.used_pct != null ? ` ${w.used_pct.toFixed(0)}%` : ''} · ${w.reason}`,
+      go: () => navigate('/backup?tab=trends&focus=libraries'),
+    })
+  }
+
+  // Backups failing three days running that nobody has raised an incident for: data is going
+  // unprotected and no one is working on it, so this ranks just after full arrays.
+  const silent = (backup?.failing_3_days ?? []).filter((f) => !f.incidents.length)
+  if (silent.length) {
+    const sox = silent.filter((f) => f.cmdb?.sox).length
+    const names = [...new Set(silent.map((f) => f.client))]
+    items.push({
+      rank: 22, status: 'critical', label: 'Critical',
+      title: <>{silent.length} backup{silent.length === 1 ? '' : 's'} failing 3 days running with no incident</>,
+      sub: `${sox ? `${sox} on SOX systems · ` : ''}${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3}` : ''}`,
+      go: () => navigate('/backup?tab=trends&focus=failing'),
     })
   }
 

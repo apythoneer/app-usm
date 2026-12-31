@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine, ResponsiveContainer,
@@ -129,6 +130,15 @@ export default function BackupTrends() {
   const { data: d, error, isLoading, refetch } = useQuery({
     queryKey: ['backup', 'insights'], queryFn: backupApi.insights, staleTime: 10 * 60_000, retry: false,
   })
+  // ?focus=failing|libraries (from Overview's Needs attention) scrolls to that table once loaded.
+  const [params] = useSearchParams()
+  const focus = params.get('focus')
+  useEffect(() => {
+    if (!d || !focus) return
+    // wait for the chart above to size itself, or the target moves after the scroll
+    const t = window.setTimeout(() => document.getElementById(`bk-${focus}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 400)
+    return () => window.clearTimeout(t)
+  }, [d, focus])
   if (error) return <ErrorState what="backup trends" error={error} onRetry={() => refetch()} />
   if (isLoading || !d) return <p className="text-sm text-gray-500">Loading…</p>
 
@@ -163,7 +173,7 @@ export default function BackupTrends() {
       {s && s.series.length > 0 && <SuccessChart s={s} />}
 
       {lib && (
-        <section className="card" aria-label="Disk libraries">
+        <section id="bk-libraries" className="card scroll-mt-4" aria-label="Disk libraries">
           <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
             <h3 className="text-sm font-semibold text-gray-300">Disk libraries</h3>
             <span className="text-xs text-gray-500">
@@ -223,7 +233,7 @@ export default function BackupTrends() {
       )}
 
       <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(460px, 1fr))' }}>
-        <section className="card min-w-0" aria-label="Failing three days running">
+        <section id="bk-failing" className="card min-w-0 scroll-mt-4" aria-label="Failing three days running">
           <h3 className="text-sm font-semibold text-gray-300 mb-2">Failing 3 days running</h3>
           {fail.length === 0 ? <p className="text-xs text-gray-500 py-6 text-center">No subclient has failed three days in a row.</p> : (
             <div className="overflow-x-auto">
