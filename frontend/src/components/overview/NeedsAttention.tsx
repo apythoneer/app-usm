@@ -6,6 +6,7 @@ import type { CollectorReach } from '@/api/scheduler'
 import { fmtLag, type ReplicationResponse } from '@/api/replication'
 import type { QuotaSummary } from '@/api/quotas'
 import type { ObjectStorageResponse } from '@/api/objectStorage'
+import type { SanSummary } from '@/api/san'
 import { vendorName } from '@/utils/formatters'
 import { fmtDay } from '@/utils/time'
 import { openArray } from '@/components/arrays/arrayDetail'
@@ -18,9 +19,9 @@ const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warni
 
 /** Overview: the few things to act on today, merged from lifecycle dates, full arrays,
  *  alerts, licences and collector reach, most urgent first. */
-export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects }: {
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, san }: {
   fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
-  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse
+  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; san?: SanSummary
 }) {
   const navigate = useNavigate()
   const items: Item[] = []
@@ -88,6 +89,18 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
         : <>{ts.length} StorageGRID tenants near their quota</>,
       sub: ts.length === 1 ? `${w.grid_label} grid · ${w.reason}` : `Highest: ${w.name} (${w.grid_label}), ${(w.quota_pct ?? 0).toFixed(0)}% of quota`,
       go: () => navigate('/object-storage?level=problems'),
+    })
+  }
+
+  // Critical SAN fabric alerts on ports that carry ORBITS arrays or hosts (the API lists them worst first).
+  const sanHit = (san?.worst ?? []).filter((a) => a.level === 'critical' && a.arrays.length)
+  if (sanHit.length) {
+    const w = sanHit[0]
+    items.push({
+      rank: 29, status: 'critical', label: 'Critical',
+      title: <>{w.title} on {w.switch}{w.port ? ` ${w.port}` : ''}</>,
+      sub: `Serves ${w.arrays.slice(0, 3).join(', ')}${w.arrays.length > 3 ? ` +${w.arrays.length - 3}` : ''}${w.hosts_total ? ` · ${w.hosts_total} host${w.hosts_total === 1 ? '' : 's'}` : ''} · ${w.detail}`,
+      go: () => navigate('/san?view=critical'),
     })
   }
 

@@ -9,6 +9,7 @@ import { arraysApi } from '@/api/arrays'
 import { hostsApi } from '@/api/hosts'
 import type { ArraySummary, Host, CmdbProfile } from '@/api/types'
 import { AppList, CmdbFlags, EnvBadge } from '@/components/common/Cmdb'
+import SanPathSection from '@/components/san/SanPathSection'
 
 const PAGE_SIZE = 50
 
@@ -158,6 +159,8 @@ function HostModal({ host, onClose }: { host: Host; onClose: () => void }) {
           </div>
 
           <CmdbSection p={host.cmdb} />
+
+          {(host.wwn || host.vendor?.toLowerCase() === 'hitachi') && <SanPathSection array={host.array_name} host={host.host_name} />}
 
           {/* Connection details */}
           <div className="bg-gray-800 rounded-lg p-3">

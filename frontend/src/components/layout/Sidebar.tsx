@@ -8,6 +8,7 @@ import { settingsApi } from '@/api/settings'
 import { replicationApi } from '@/api/replication'
 import { quotasApi } from '@/api/quotas'
 import { objectStorageApi } from '@/api/objectStorage'
+import { sanApi } from '@/api/san'
 import { ago, parseUtc } from '@/utils/time'
 import SearchBox from './SearchBox'
 import { PAGES } from './nav'
@@ -77,6 +78,8 @@ export default function Sidebar() {
   const quotaCrit = quota?.counts.critical ?? 0
   const { data: objs } = useQuery({ queryKey: ['object-storage'], queryFn: objectStorageApi.get, staleTime: 5 * 60_000, retry: false })
   const tenantCrit = objs?.counts.critical ?? 0
+  const { data: san } = useQuery({ queryKey: ['san-summary'], queryFn: sanApi.summary, staleTime: 5 * 60_000, retry: false })
+  const sanCrit = san?.counts.critical ?? 0
   const last = lastCollection(sched)
   const crit = fleet?.critical_alerts ?? 0
 
@@ -86,6 +89,7 @@ export default function Sidebar() {
     '/replication': { count: replCrit, alert: true, title: replCrit ? `${replCrit} replication relationship${replCrit === 1 ? '' : 's'} critical` : undefined },
     '/quotas': { count: quotaCrit, alert: true, title: quotaCrit ? `${quotaCrit} NAS quota${quotaCrit === 1 ? '' : 's'} full or nearly full` : undefined },
     '/object-storage': { count: tenantCrit, alert: true, title: tenantCrit ? `${tenantCrit} StorageGRID tenant${tenantCrit === 1 ? '' : 's'} at or near quota` : undefined },
+    '/san': { count: sanCrit, alert: true, title: sanCrit ? `${sanCrit} critical SAN fabric alert${sanCrit === 1 ? '' : 's'}` : undefined },
   }
   const items = (group: string): NavItem[] =>
     PAGES.filter((p) => p.group === group).map((p) => ({ ...p, ...counts[p.to] }))

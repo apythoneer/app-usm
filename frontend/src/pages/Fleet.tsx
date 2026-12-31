@@ -6,6 +6,7 @@ import { clsx } from 'clsx'
 import { arraysApi } from '@/api/arrays'
 import { replicationApi } from '@/api/replication'
 import { quotasApi, systemsFor } from '@/api/quotas'
+import { sanApi } from '@/api/san'
 import { objectStorageApi } from '@/api/objectStorage'
 import type { FleetArray, ArrayTableRow } from '@/api/types'
 import { ago, fmtDateTime, fmtDay } from '@/utils/time'
@@ -184,6 +185,10 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
   const { data: objs } = useQuery({ queryKey: ['object-storage'], queryFn: objectStorageApi.get, staleTime: 5 * 60_000, retry: false, enabled: isGrid })
   const grid = objs?.grids.find((g) => g.monitored_as?.toLowerCase() === a.name.toLowerCase())
   const gridTenants = grid ? objs!.tenants.filter((t) => t.grid_key === grid.key) : []
+  // SAN fabric alerts on ports or switches this array (or its hosts) is logged in behind (shared with the SAN fabric page).
+  const { data: san } = useQuery({ queryKey: ['san-alerts'], queryFn: sanApi.alerts, staleTime: 5 * 60_000, retry: false })
+  const sanA = (san?.items ?? []).filter((x) => x.arrays.some((n) => n.toLowerCase() === a.name.toLowerCase()))
+  const sanCrit = sanA.filter((x) => x.level === 'critical').length
   // Who depends on the array (CMDB servers behind its hosts); the dialog's Apps & owners tab has the detail.
   const { data: deps } = useQuery({
     queryKey: ['hosts', 'cmdb-summary', a.name, ''],
@@ -221,6 +226,11 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
       <button onClick={() => navigate(`/object-storage?grid=${encodeURIComponent(grid.key.split(':').pop() ?? '')}`)} className="hover:text-brand-400">
         {gridTenants.length} tenant{gridTenants.length === 1 ? '' : 's'} · {grid.buckets ?? 0} bucket{grid.buckets === 1 ? '' : 's'}
         {grid.full_date ? ` · full by ${new Date(grid.full_date).toLocaleDateString([], { month: 'short', year: 'numeric', timeZone: 'UTC' })}` : ''}
+      </button>)] as [string, React.ReactNode]] : []),
+    ...(sanA.length ? [['SAN fabric', (
+      <button onClick={() => navigate(`/san?view=all&q=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400 text-right"
+              style={{ color: sanCrit ? '#f06a6b' : '#fbb315' }} title={sanA.slice(0, 3).map((x) => `${x.title} (${x.switch}${x.port ? ' ' + x.port : ''})`).join('; ')}>
+        {sanA.length} fabric alert{sanA.length === 1 ? '' : 's'}{sanCrit ? ` · ${sanCrit} critical` : ''}
       </button>)] as [string, React.ReactNode]] : []),
     ['Lifecycle', a.eol ? `${EOL_LABELS[a.eol] ?? 'End of life'}${a.eosl_date ? ` · EOSL ${a.eosl_date}` : ''}` : a.eosl_date ? `Active · EOSL ${a.eosl_date}` : 'Active'],
     ['Last collected', a.collected_at
