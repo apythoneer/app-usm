@@ -170,7 +170,7 @@ function DatadogPagingCard() {
     onMutate: () => setTest(null),
     onSuccess: (r) => { setTest(r); qc.invalidateQueries({ queryKey: ['datadog-paging'] }) },
     onError: (e) => setTest({
-      ok: false, sent: false, http_status: null, detail: apiErrorMessage(e, 'Request to ORBITS failed'),
+      ok: false, sent: false, http_status: null, detail: apiErrorMessage(e, 'Request failed'),
       event_id: '', event_url: '', sent_at: '', title: '', tags: [], response: null,
     }),
   })
@@ -319,7 +319,7 @@ function DatadogScopeCard() {
       <div>
         <h3 className="text-sm font-semibold text-gray-300">Paging scope</h3>
         <p className="text-xs text-gray-500 mt-1">
-          Choose which vendors page Datadog in which data centre or cloud, at which severities. Anything not ticked stays in ORBITS (and Teams) and never pages.
+          Choose which vendors page Datadog in which data centre or cloud, at which severities. Anything not ticked stays in Alerts (and Teams) and never pages.
           {!data?.saved && !isLoading && <span className="text-amber-400"> Not saved yet: nothing pages until a scope is saved.</span>}
         </p>
       </div>
@@ -402,7 +402,7 @@ function DatadogScopeCard() {
           </div>
 
           <div className="space-y-2">
-            <p className="text-xs text-gray-500">Never page (mute rules) — these alerts stay in ORBITS and Teams:</p>
+            <p className="text-xs text-gray-500">Never page (mute rules) — these alerts stay in Alerts and Teams:</p>
             {scope.mute.length === 0 ? (
               <p className="text-xs text-gray-600">No mute rules.</p>
             ) : (

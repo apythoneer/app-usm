@@ -527,9 +527,6 @@ export default function Analytics() {
         <div className="card">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-semibold text-gray-300">{metric.label}</h3>
-            {sourceLabel(metric) && (
-              <span className="text-[11px] text-gray-600">Reported by {sourceLabel(metric)}</span>
-            )}
           </div>
           <ResponsiveContainer width="100%" height={380}>
             <LineChart data={chartData}>

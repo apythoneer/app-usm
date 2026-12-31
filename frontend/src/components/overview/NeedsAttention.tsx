@@ -243,7 +243,7 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
 
   const shown = items.sort((a, b) => a.rank - b.rank).slice(0, 6)
   return (
-    <Panel id="att" title="Needs attention" aside="ranked by urgency" className="flex-[1_1_360px] gap-1">
+    <Panel id="att" title="Needs attention" className="flex-[1_1_360px] gap-1">
       {shown.length === 0 && (
         <p className="flex items-center gap-2 text-sm text-gray-300 py-4"><StatusIcon status="good" size={16} />Nothing needs attention right now.</p>
       )}

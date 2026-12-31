@@ -146,7 +146,7 @@ export default function Quotas() {
                     <th className="font-medium pb-2 pt-1 px-3 text-right">Critical</th>
                     <th className="font-medium pb-2 pt-1 px-3 text-right">Warning</th>
                     <th className="font-medium pb-2 pt-1 px-3 text-right">Over soft limit</th>
-                    <th className="font-medium pb-2 pt-1 px-3">ORBITS array</th>
+                    <th className="font-medium pb-2 pt-1 px-3">Monitored array</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -166,7 +166,7 @@ export default function Quotas() {
                         <td className="px-3 py-2">
                           {x.orbits_array
                             ? <button onClick={(e) => { e.stopPropagation(); openArray(x.orbits_array!) }} className="font-mono text-[12.5px] text-gray-300 hover:text-brand-400">{x.orbits_array}</button>
-                            : <span className="text-gray-600">not in ORBITS</span>}
+                            : <span className="text-gray-600">not monitored</span>}
                         </td>
                       </tr>
                     )

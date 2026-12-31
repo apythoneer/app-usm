@@ -179,7 +179,7 @@ function WorkloadBars({ data }: { data: BackupJobsResponse }) {
     <div className="card">
       <div className="flex items-baseline justify-between mb-3">
         <h3 className="text-sm font-semibold text-gray-300">Jobs by workload</h3>
-        <span className="text-xs text-gray-500">top {rows.length} · failures in red text</span>
+        <span className="text-xs text-gray-500">top {rows.length}</span>
       </div>
       {rows.length === 0 && <p className="text-xs text-gray-500">No jobs in this window.</p>}
       <div className="space-y-2">

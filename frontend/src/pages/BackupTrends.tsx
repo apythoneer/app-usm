@@ -177,7 +177,7 @@ export default function BackupTrends() {
           <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
             <h3 className="text-sm font-semibold text-gray-300">Disk libraries</h3>
             <span className="text-xs text-gray-500">
-              {fmtMonth(lib.month)} · {libFlag ? `${libFlag} need attention` : 'none near full'} · trend over the last {th.trend_months} months
+              {fmtMonth(lib.month)} · {libFlag ? `${libFlag} need attention` : 'none near full'}
             </span>
           </div>
           <div className="overflow-x-auto">
@@ -299,7 +299,7 @@ export default function BackupTrends() {
         <section className="card" aria-label="Backup incidents">
           <div className="flex items-baseline justify-between gap-2 mb-2">
             <h3 className="text-sm font-semibold text-gray-300">Backup incidents</h3>
-            <span className="text-xs text-gray-500">{inc.length} raised by the backup pipeline · links open ServiceNow</span>
+            <span className="text-xs text-gray-500">{inc.length} incidents</span>
           </div>
           <div className="overflow-x-auto max-h-[480px] overflow-y-auto">
             <table className="w-full min-w-[900px] text-[13px]">
