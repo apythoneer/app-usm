@@ -17,8 +17,12 @@ Endpoints:
   GET /backup/status    pipeline freshness: last run, last loaded row
   GET /backup/coverage  are the servers behind ORBITS's array hosts backed up?
                         (array hosts -> CMDB server -> Commvault client)
+  GET /backup/insights  success-rate history, disk library capacity and fill forecast,
+                        subclients failing 3 days running, backup incidents (ServiceNow),
+                        licensed capacity per agent (Commvault report tables)
 """
 
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -340,3 +344,239 @@ async def backup_coverage(
         _cache[key] = (now, data)
     return data
 
+
+
+# ── Trends ───────────────────────────────────────────────────────────────────
+# Longer-range views from the Commvault report tables another team loads into stormart
+# (SELECT-only, like the rest of this module):
+#   stormart."CVLT_dailyJobSummaryTotals"            daily job counts + success rate (since 2024-03)
+#   stormart."CVLT_diskLibraryGrowthTrend"           monthly consumed / total space per disk library
+#   stormart.pbi_cvlt_failed_3_days                  subclients whose backups failed 3 days running
+#   stormart.pbi_cvlt_bp_incidents                   ServiceNow incidents raised for backup failures
+#   stormart."CVLT_capacityLicenseByAgentGrowthTrend" monthly licensed capacity per agent
+# Library capacity is the latest month's figure: earlier months carry one fleet-wide value
+# for every library, so only the consumed series is used for the trend.
+TB_PER_MB = 1 / 1024 ** 2          # MB -> TiB
+LIB_TREND_MONTHS = 6
+LIB_WARN_PCT, LIB_CRIT_PCT = 85, 95
+LIB_FULL_WARN_MONTHS, LIB_FULL_CRIT_MONTHS = 12, 6
+INSIGHTS_CACHE_TTL_S = 600
+
+TREND_SQL = """
+SELECT DISTINCT ON ("captureTime"::date) "captureTime"::date, "successRate", "Completed", "CWE", "CWW",
+       "Failed", "Killed", "NoRun", "Delayed", "Committed"
+FROM stormart."CVLT_dailyJobSummaryTotals"
+ORDER BY "captureTime"::date, "captureTime" DESC
+"""
+LIBRARY_SQL = """
+SELECT "libraryName", month, "consumedSpaceMB", "totalSpaceMB"
+FROM stormart."CVLT_diskLibraryGrowthTrend" ORDER BY "libraryName", month
+"""
+FAILED3_SQL = "SELECT client, agent, subclient FROM stormart.pbi_cvlt_failed_3_days"
+INCIDENT_SQL = 'SELECT "INC", url, "check", "failureReason" FROM stormart.pbi_cvlt_bp_incidents'
+LICENSE_SQL = """
+SELECT agent, month, "usedCapacityMB" FROM stormart."CVLT_capacityLicenseByAgentGrowthTrend"
+ORDER BY agent, month
+"""
+
+
+def slope_per_month(points: List[float]) -> Optional[float]:
+    """Least-squares slope of evenly spaced monthly values (None with fewer than 3)."""
+    n = len(points)
+    if n < 3:
+        return None
+    mx, my = (n - 1) / 2, sum(points) / n
+    den = sum((i - mx) ** 2 for i in range(n))
+    return sum((i - mx) * (y - my) for i, y in enumerate(points)) / den
+
+
+def rate_library(used_pct: Optional[float], full_in_months: Optional[float]) -> Tuple[str, str]:
+    if used_pct is None:
+        return "ok", "No capacity reported"
+    if used_pct >= LIB_CRIT_PCT:
+        return "critical", f"{used_pct:.0f}% used"
+    if full_in_months is not None and full_in_months <= LIB_FULL_CRIT_MONTHS:
+        return "critical", f"Full in about {max(round(full_in_months), 1)} month{'' if round(full_in_months) == 1 else 's'} at the current rate"
+    if used_pct >= LIB_WARN_PCT:
+        return "warning", f"{used_pct:.0f}% used"
+    if full_in_months is not None and full_in_months <= LIB_FULL_WARN_MONTHS:
+        return "warning", f"Full in about {round(full_in_months)} months at the current rate"
+    return "ok", "Shrinking or flat" if full_in_months is None else f"Full in about {round(full_in_months)} months"
+
+
+def parse_check(check: str) -> dict:
+    """'client:agent:instance:backupset:subclient' (the pipeline's incident key)."""
+    parts = (check or "").split(":")
+    parts += [""] * (5 - len(parts))
+    return {"client": parts[0], "agent": parts[1], "instance": parts[2], "backupset": parts[3],
+            "subclient": ":".join(parts[4:]).strip(":")}
+
+
+def clean_reason(text: Optional[str]) -> str:
+    t = re.sub(r"<br\s*/?>", " ", text or "", flags=re.I)
+    t = re.sub(r"<[^>]+>", "", t)
+    return re.sub(r"\s+", " ", t).strip()[:400]
+
+
+def safe_url(url: Optional[str]) -> Optional[str]:
+    u = (url or "").strip()
+    return u if re.match(r"^https://[a-z0-9.-]+\.service-now\.com/", u, re.I) else None
+
+
+def _profile(client: str, profiles: dict) -> Optional[dict]:
+    from app.services import cmdb
+    p = cmdb.profile_for(client, profiles)
+    return None if p is None else {
+        "environment": p.get("environment"), "support_group": p.get("support_group"),
+        "apps": p.get("apps", []), "sox": p.get("sox", False), "critical": p.get("critical", False),
+        "decom": cmdb.is_decom(p),
+    }
+
+
+def _query_insights() -> dict:
+    def run(sql: str):
+        with get_db_cursor() as cur:
+            cur.execute_native(sql)
+            return cur.fetchall()
+
+    sources: Dict[str, str] = {}
+    out: dict = {"generated_at": iso_utc(datetime.now(timezone.utc))}
+
+    def section(name, fn):
+        try:
+            fn()
+            sources[name] = "ok"
+        except Exception as e:
+            sources[name] = "unavailable"
+            out.setdefault("errors", {})[name] = f"{type(e).__name__}: {str(e)[:160]}"
+
+    def trend():
+        series = []
+        for d, rate, comp, cwe, cww, failed, killed, norun, delayed, committed in run(TREND_SQL):
+            series.append({"date": d.isoformat(), "success_rate": _num(rate), "completed": comp, "cwe": cwe,
+                           "cww": cww, "failed": failed, "killed": killed, "no_run": norun,
+                           "delayed": delayed, "committed": committed})
+        by_year: Dict[str, List[float]] = {}
+        for p in series:
+            if p["success_rate"] is not None:
+                by_year.setdefault(p["date"][:4], []).append(float(p["success_rate"]))
+        rates = [float(p["success_rate"]) for p in series if p["success_rate"] is not None]
+        last = series[-1] if series else None
+        out["success"] = {
+            "series": series,
+            "last": last,
+            "avg_30d": round(sum(rates[-30:]) / len(rates[-30:]), 2) if rates else None,
+            "avg_prev_30d": round(sum(rates[-60:-30]) / len(rates[-60:-30]), 2) if len(rates) > 30 else None,
+            "by_year": {y: round(sum(v) / len(v), 2) for y, v in sorted(by_year.items())},
+            "since": series[0]["date"] if series else None,
+        }
+
+    def libraries():
+        rows: Dict[str, List[tuple]] = {}
+        for name, month, used, total in run(LIBRARY_SQL):
+            rows.setdefault(name, []).append((month, used, total))
+        latest = max((r[-1][0] for r in rows.values()), default=None)
+        libs, retired = [], []
+        for name, pts in rows.items():
+            month, used, total = pts[-1]
+            if month != latest:
+                retired.append({"name": name, "last_month": month.isoformat()})
+                continue
+            used_tb = float(used or 0) * TB_PER_MB
+            total_tb = float(total or 0) * TB_PER_MB or None
+            recent = [float(u or 0) * TB_PER_MB for _, u, _ in pts[-LIB_TREND_MONTHS:]]
+            slope = slope_per_month(recent)
+            pct = round(used_tb / total_tb * 100, 1) if total_tb else None
+            full_in = (total_tb - used_tb) / slope if total_tb and slope and slope > 0 else None
+            level, reason = rate_library(pct, full_in)
+            libs.append({
+                "name": name, "used_tb": round(used_tb, 2), "total_tb": round(total_tb, 2) if total_tb else None,
+                "used_pct": pct, "trend_tb_per_month": round(slope, 2) if slope is not None else None,
+                "change_12m_tb": round(used_tb - float(pts[-12:][0][1] or 0) * TB_PER_MB, 2) if len(pts) > 1 else None,
+                "full_in_months": round(full_in, 1) if full_in is not None else None,
+                "level": level, "reason": reason,
+                "series": [{"month": m.isoformat(), "used_tb": round(float(u or 0) * TB_PER_MB, 2)} for m, u, _ in pts],
+            })
+        order = {"critical": 0, "warning": 1, "ok": 2}
+        libs.sort(key=lambda x: (order[x["level"]], -(x["used_pct"] or 0)))
+        tot_used = sum(x["used_tb"] for x in libs)
+        tot_cap = sum(x["total_tb"] or 0 for x in libs)
+        out["libraries"] = {"month": latest.isoformat() if latest else None, "items": libs, "retired": retired,
+                            "used_tb": round(tot_used, 1), "total_tb": round(tot_cap, 1),
+                            "used_pct": round(tot_used / tot_cap * 100, 1) if tot_cap else None}
+
+    incidents_by_client: Dict[str, List[dict]] = {}
+
+    def incidents():
+        items = []
+        for inc, url, check, reason in run(INCIDENT_SQL):
+            c = parse_check(check)
+            item = {"number": inc, "url": safe_url(url), **c, "reason": clean_reason(reason)}
+            items.append(item)
+            incidents_by_client.setdefault(c["client"].lower(), []).append(item)
+        items.sort(key=lambda i: i["number"] or "", reverse=True)
+        out["incidents"] = items
+
+    def failing():
+        out["failing_3_days"] = [{"client": c, "agent": a, "subclient": s} for c, a, s in run(FAILED3_SQL)]
+
+    def licenses():
+        rows: Dict[str, List[tuple]] = {}
+        for agent, month, used in run(LICENSE_SQL):
+            rows.setdefault(agent, []).append((month, float(used or 0) * TB_PER_MB))
+        latest = max((r[-1][0] for r in rows.values()), default=None)
+        items = []
+        for agent, pts in rows.items():
+            if pts[-1][0] != latest:
+                continue
+            base = pts[-13][1] if len(pts) >= 13 else pts[0][1]
+            items.append({"agent": agent, "used_tb": round(pts[-1][1], 2),
+                          "change_12m_tb": round(pts[-1][1] - base, 2),
+                          "since": (pts[-13][0] if len(pts) >= 13 else pts[0][0]).isoformat()})
+        items.sort(key=lambda x: -x["used_tb"])
+        out["licenses"] = {"month": latest.isoformat() if latest else None, "items": items,
+                           "used_tb": round(sum(x["used_tb"] for x in items), 1)}
+
+    for name, fn in (("success", trend), ("libraries", libraries), ("incidents", incidents),
+                     ("failing_3_days", failing), ("licenses", licenses)):
+        section(name, fn)
+
+    # CMDB context for the clients in trouble, and their open incidents.
+    clients = {x["client"] for x in out.get("failing_3_days", [])} | {x["client"] for x in out.get("incidents", [])}
+    profiles: dict = {}
+    try:
+        from app.services import cmdb
+        profiles = cmdb.profiles({k for c in clients for k in cmdb.host_keys(c)})
+    except Exception:
+        profiles = {}
+    for x in out.get("failing_3_days", []):
+        x["cmdb"] = _profile(x["client"], profiles)
+        x["incidents"] = [{"number": i["number"], "url": i["url"]}
+                          for i in incidents_by_client.get(x["client"].lower(), [])
+                          if i["agent"] == x["agent"]]
+    for x in out.get("incidents", []):
+        x["cmdb"] = _profile(x["client"], profiles)
+    out["sources"] = sources
+    out["thresholds"] = {"library_warn_pct": LIB_WARN_PCT, "library_crit_pct": LIB_CRIT_PCT,
+                         "library_full_warn_months": LIB_FULL_WARN_MONTHS,
+                         "library_full_crit_months": LIB_FULL_CRIT_MONTHS, "trend_months": LIB_TREND_MONTHS}
+    return out
+
+
+@router.get("/insights")
+async def backup_insights():
+    """Success-rate history, disk library capacity, repeat failures, incidents, licence use."""
+    _require_postgres()
+    key = ("insights",)
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _cache.get(key)
+    if hit and now - hit[0] < INSIGHTS_CACHE_TTL_S:
+        return hit[1]
+    try:
+        data = await run_in_threadpool(_query_insights)
+    except Exception as e:
+        raise HTTPException(502, f"Backup trends query failed: {type(e).__name__}: {str(e)[:200]}")
+    with _cache_lock:
+        _cache[key] = (now, data)
+    return data

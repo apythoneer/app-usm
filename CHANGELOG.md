@@ -306,6 +306,18 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     and `/san/path?array=&host=`. 15-min cache, Postgres only. Reads the platform's `brocade_*`,
     `cisco_*` and `ops_switch_hw_event` tables, the array port tables and the Hitachi host-group
     WWNs, all read-only.
+- **Backup trends** (#170). Commvault backups → new **Trends** tab, from the Commvault report
+  tables in the shared database:
+  - **Daily job success rate** since March 2024 (90 days / 1 year / all), the last 30 days'
+    average against the 30 before, and the yearly averages.
+  - **Disk libraries:** used of capacity per library, the 12-month consumed trend, and a fill
+    forecast from a straight-line fit of the last 6 months; flagged at 85% used (95% critical) or
+    full within 12 months (6 critical). Libraries no longer reported are listed.
+  - **Failing 3 days running:** the subclients Commvault reports failing three days in a row, with
+    the client's CMDB applications / SOX and any open backup incident.
+  - **Backup incidents:** the ServiceNow incidents the backup pipeline raised, with links, client,
+    agent, failure reason and CMDB applications.
+  - **Licensed capacity by agent:** this month's capacity per agent and the change since January.
 - **Inventory health page** (#166). Storage → **Inventory health** shows, for every enabled
   array, whether the inventory platform's daily probe runners (AWS `aws-eks`, Azure
   `azure-k8s`) reach it (DNS, ports, TLS, latency), and where the storage inventory sheet
