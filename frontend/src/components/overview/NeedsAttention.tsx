@@ -9,6 +9,7 @@ import type { PathsSummary } from '@/api/paths'
 import type { ObjectStorageResponse } from '@/api/objectStorage'
 import type { SanSummary } from '@/api/san'
 import { zoneLabel, type InventorySummary } from '@/api/inventory'
+import type { ProtectionSummary } from '@/api/protection'
 import { vendorName } from '@/utils/formatters'
 import { fmtDay } from '@/utils/time'
 import { openArray } from '@/components/arrays/arrayDetail'
@@ -21,10 +22,10 @@ const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warni
 
 /** Overview: the few things to act on today, merged from lifecycle dates, full arrays,
  *  alerts, licences and collector reach, most urgent first. */
-export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, paths, san, inventory }: {
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, paths, san, inventory, protection }: {
   fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
   replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse
-  paths?: PathsSummary; san?: SanSummary; inventory?: InventorySummary
+  paths?: PathsSummary; san?: SanSummary; inventory?: InventorySummary; protection?: ProtectionSummary
 }) {
   const navigate = useNavigate()
   const items: Item[] = []
@@ -129,6 +130,27 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
       title: <>{w.title} on {w.switch}{w.port ? ` ${w.port}` : ''}</>,
       sub: `Serves ${w.arrays.slice(0, 3).join(', ')}${w.arrays.length > 3 ? ` +${w.arrays.length - 3}` : ''}${w.hosts_total ? ` · ${w.hosts_total} host${w.hosts_total === 1 ? '' : 's'}` : ''} · ${w.detail}`,
       go: () => navigate('/san?view=critical'),
+    })
+  }
+
+  // Snapshot schedules that stopped producing snapshots; SOX volumes with no snapshot protection.
+  if (protection?.available && protection.counts.critical) {
+    const w = protection.worst[0]
+    const n = protection.counts.critical
+    items.push({
+      rank: 30, status: 'critical', label: 'Critical',
+      title: n === 1 && w ? <>Snapshot schedule stopped for {w.volume}</> : <>{n} volumes whose snapshot schedule stopped</>,
+      sub: w ? `${w.array_name} · ${w.reason}${protection.sox.critical ? ` · ${protection.sox.critical} on SOX systems` : ''}` : 'See Snapshot coverage',
+      go: () => navigate('/snapshots?view=critical'),
+    })
+  }
+  if (protection?.available && protection.sox.warning) {
+    const n = protection.sox.warning
+    items.push({
+      rank: 47, status: 'warning', label: 'Warning',
+      title: <>{n} SOX volume{n === 1 ? '' : 's'} without working snapshots</>,
+      sub: 'No snapshot schedule or policy, or snapshots stopped',
+      go: () => navigate('/snapshots?view=warning&sox=1'),
     })
   }
 

@@ -289,6 +289,21 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Snapshot coverage page** (#169). Storage → **Snapshot coverage** answers which volumes have
+  no working snapshots, and which applications (and SOX systems) run on them, across Pure,
+  NetApp, HPE, Hitachi, Oracle ZFS and Dell Unity (storage-ops platform tables, Postgres only).
+  - **Schedule stopped (Critical):** a Pure volume in a scheduled protection group whose last
+    snapshot is older than two schedule intervals.
+  - **Unprotected (Warning):** a Pure volume outside a scheduled protection group with no recent
+    snapshot, an ONTAP volume with snapshot policy `none`, a ZFS share or Unity file system
+    without snapshots, or HPE / Hitachi snapshots that stopped (older than
+    `SNAPSHOT_STALE_HOURS`, default 48).
+  - **No snapshots:** HPE and Hitachi volumes that never had one are counted and listed
+    separately, not alerted: those arrays rely on replication and backup.
+  - Coverage per vendor, filters (vendor, array, SOX only, search by volume, app or owner), and
+    the CMDB apps, environment and owner team of the servers each flagged volume is mapped to.
+  - Sidebar badge (schedules stopped), Overview *Needs attention* items (schedules stopped; SOX
+    volumes without working snapshots) and a **Snapshots** line in the Fleet array panel.
 - **SAN fabric page and host SAN path** (#167). Storage → **SAN fabric** lists fabric alerts from
   the 350 Brocade and Cisco switches, each with the ORBITS hosts and arrays logged in behind the
   port (or the switch).

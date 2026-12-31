@@ -10,6 +10,7 @@ import { quotasApi } from '@/api/quotas'
 import { pathsApi } from '@/api/paths'
 import { objectStorageApi } from '@/api/objectStorage'
 import { sanApi } from '@/api/san'
+import { protectionApi } from '@/api/protection'
 import { inventoryApi } from '@/api/inventory'
 import { ago, parseUtc } from '@/utils/time'
 import SearchBox from './SearchBox'
@@ -86,6 +87,8 @@ export default function Sidebar() {
   const invCrit = inv?.counts.critical ?? 0
   const { data: paths } = useQuery({ queryKey: ['paths-summary'], queryFn: pathsApi.summary, staleTime: 5 * 60_000, retry: false })
   const pathCrit = paths?.available ? paths.counts.critical : 0
+  const { data: prot } = useQuery({ queryKey: ['protection-summary'], queryFn: protectionApi.summary, staleTime: 5 * 60_000, retry: false })
+  const snapCrit = prot?.available ? prot.counts.critical : 0
   const last = lastCollection(sched)
   const crit = fleet?.critical_alerts ?? 0
 
@@ -93,6 +96,7 @@ export default function Sidebar() {
     '/fleet': { count: fleet?.total_arrays },
     '/alerts': { count: crit, alert: true, title: crit ? `${crit.toLocaleString()} critical alerts open` : undefined },
     '/replication': { count: replCrit, alert: true, title: replCrit ? `${replCrit} replication relationship${replCrit === 1 ? '' : 's'} critical` : undefined },
+    '/snapshots': { count: snapCrit, alert: true, title: snapCrit ? `${snapCrit} volume${snapCrit === 1 ? '' : 's'} whose snapshot schedule stopped` : undefined },
     '/paths': { count: pathCrit, alert: true, title: pathCrit ? `${pathCrit} host${pathCrit === 1 ? '' : 's'} with one path to the array` : undefined },
     '/quotas': { count: quotaCrit, alert: true, title: quotaCrit ? `${quotaCrit} NAS quota${quotaCrit === 1 ? '' : 's'} full or nearly full` : undefined },
     '/object-storage': { count: tenantCrit, alert: true, title: tenantCrit ? `${tenantCrit} StorageGRID tenant${tenantCrit === 1 ? '' : 's'} at or near quota` : undefined },

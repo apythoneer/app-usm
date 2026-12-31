@@ -5,7 +5,7 @@ Main API v1 router — assembles all sub-routers.
 from fastapi import APIRouter
 
 from app.api.v1 import (arrays, volumes, hosts, alerts, analytics, scheduler, settings, chat, backup, lifecycle,
-                        replication, quotas, object_storage, paths, san, inventory_health)
+                        replication, quotas, object_storage, paths, san, inventory_health, protection)
 
 router = APIRouter()
 
@@ -24,4 +24,5 @@ router.include_router(quotas.router)
 router.include_router(object_storage.router)
 router.include_router(san.router)
 router.include_router(inventory_health.router)
+router.include_router(protection.router)
 router.include_router(paths.router)

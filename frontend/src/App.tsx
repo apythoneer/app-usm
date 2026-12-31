@@ -10,6 +10,7 @@ import Quotas from '@/pages/Quotas'
 import SanFabric from '@/pages/SanFabric'
 import InventoryHealth from '@/pages/InventoryHealth'
 import HostPaths from '@/pages/HostPaths'
+import SnapshotCoverage from '@/pages/SnapshotCoverage'
 import ObjectStorage from '@/pages/ObjectStorage'
 import Analytics from '@/pages/Analytics'
 import Capacity from '@/pages/Capacity'
@@ -34,6 +35,7 @@ export default function App() {
           <Route path="replication" element={<Replication />} />
           <Route path="quotas" element={<Quotas />} />
           <Route path="paths" element={<HostPaths />} />
+          <Route path="snapshots" element={<SnapshotCoverage />} />
           <Route path="object-storage" element={<ObjectStorage />} />
           <Route path="san" element={<SanFabric />} />
           <Route path="inventory" element={<InventoryHealth />} />
