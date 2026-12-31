@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import type { CmdbApp } from './types'
 
 /** One Commvault backup job (stormart.cvlt_backupjobsummary). */
 export interface BackupJob {
@@ -89,6 +90,84 @@ export interface CoverageResponse {
   rows: CoverageRow[]
 }
 
+/** CMDB context of a Commvault client's server (null = no CMDB match). */
+export interface ClientCmdb {
+  environment: string | null
+  support_group: string | null
+  apps: CmdbApp[]
+  sox: boolean
+  critical: boolean
+  decom: boolean
+}
+
+export interface SuccessDay {
+  date: string
+  success_rate: number | null
+  completed: number
+  cwe: number
+  cww: number
+  failed: number
+  killed: number
+  no_run: number
+  delayed: number
+  committed: number
+}
+
+export interface DiskLibrary {
+  name: string
+  used_tb: number
+  total_tb: number | null
+  used_pct: number | null
+  /** least-squares change of consumed space over the last trend_months months */
+  trend_tb_per_month: number | null
+  change_12m_tb: number | null
+  full_in_months: number | null
+  level: 'critical' | 'warning' | 'ok'
+  reason: string
+  series: { month: string; used_tb: number }[]
+}
+
+export interface BackupIncident {
+  number: string
+  /** ServiceNow link (only service-now.com https links are passed through) */
+  url: string | null
+  client: string
+  agent: string
+  instance: string
+  backupset: string
+  subclient: string
+  reason: string
+  cmdb: ClientCmdb | null
+}
+
+export interface BackupInsights {
+  generated_at: string
+  success?: {
+    series: SuccessDay[]
+    last: SuccessDay | null
+    avg_30d: number | null
+    avg_prev_30d: number | null
+    by_year: Record<string, number>
+    since: string | null
+  }
+  libraries?: {
+    month: string | null
+    items: DiskLibrary[]
+    retired: { name: string; last_month: string }[]
+    used_tb: number
+    total_tb: number
+    used_pct: number | null
+  }
+  failing_3_days?: { client: string; agent: string; subclient: string; cmdb: ClientCmdb | null;
+                     incidents: { number: string; url: string | null }[] }[]
+  incidents?: BackupIncident[]
+  licenses?: { month: string | null; used_tb: number;
+               items: { agent: string; used_tb: number; change_12m_tb: number; since: string }[] }
+  sources: Record<string, string>
+  thresholds: { library_warn_pct: number; library_crit_pct: number; library_full_warn_months: number;
+                library_full_crit_months: number; trend_months: number }
+}
+
 export const backupApi = {
   coverage: (params: { env: string; days: number }) =>
     apiClient.get<CoverageResponse>('/backup/coverage', { params, timeout: 90_000 }).then((r) => r.data),
@@ -99,4 +178,6 @@ export const backupApi = {
       .then((r) => r.data),
 
   status: () => apiClient.get<BackupStatusResponse>('/backup/status').then((r) => r.data),
+
+  insights: () => apiClient.get<BackupInsights>('/backup/insights', { timeout: 60_000 }).then((r) => r.data),
 }

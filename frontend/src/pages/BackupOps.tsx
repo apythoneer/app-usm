@@ -12,6 +12,7 @@ import { clsx } from 'clsx'
 import { backupApi, type BackupJob, type BackupJobsResponse } from '@/api/backup'
 import ErrorState from '@/components/common/ErrorState'
 import BackupCoverage from '@/pages/BackupCoverage'
+import BackupTrends from '@/pages/BackupTrends'
 import { formatBytes } from '@/utils/formatters'
 import { parseUtc } from '@/utils/time'
 
@@ -342,10 +343,13 @@ function JobsTable({ data }: { data: BackupJobsResponse }) {
 }
 
 // ── Page ─────────────────────────────────────────────────────────────────────
-type Tab = 'jobs' | 'coverage'
+type Tab = 'jobs' | 'trends' | 'coverage'
 
 export default function BackupOps() {
-  const [tab, setTab] = useState<Tab>(() => (new URLSearchParams(window.location.search).get('tab') === 'coverage' ? 'coverage' : 'jobs'))
+  const [tab, setTab] = useState<Tab>(() => {
+    const t = new URLSearchParams(window.location.search).get('tab')
+    return t === 'coverage' || t === 'trends' ? t : 'jobs'
+  })
   const pick = (t: Tab) => {
     setTab(t)
     const u = new URL(window.location.href)
@@ -362,14 +366,14 @@ export default function BackupOps() {
             Commvault backups
           </h1>
           <p className="text-xs text-gray-500 mt-0.5">
-            Backup jobs and server coverage from CommServe uscomvlt1, loaded by the cvlt-backup-summary pipeline
+            Backup jobs, trends and server coverage from CommServe uscomvlt1, loaded by the cvlt-backup-summary pipeline
           </p>
         </div>
         <PipelineStatus />
       </div>
 
       <div className="flex gap-1 border-b border-gray-800" role="tablist">
-        {([['jobs', 'Jobs'], ['coverage', 'Coverage']] as [Tab, string][]).map(([t, label]) => (
+        {([['jobs', 'Jobs'], ['trends', 'Trends'], ['coverage', 'Coverage']] as [Tab, string][]).map(([t, label]) => (
           <button key={t} role="tab" aria-selected={tab === t} onClick={() => pick(t)}
                   className={clsx('px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors',
                     tab === t ? 'border-brand-500 text-blue-400' : 'border-transparent text-gray-500 hover:text-gray-300')}>
@@ -378,7 +382,7 @@ export default function BackupOps() {
         ))}
       </div>
 
-      {tab === 'jobs' ? <JobsView /> : <BackupCoverage />}
+      {tab === 'jobs' ? <JobsView /> : tab === 'trends' ? <BackupTrends /> : <BackupCoverage />}
     </div>
   )
 }
