@@ -3,12 +3,12 @@ Volumes API — inventory across all arrays and vendors.
 """
 
 import json
-from typing import List, Optional
+from typing import Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from app.db.session import LIKE_ESCAPE, get_db_cursor, like_contains, rows_to_dicts
+from app.db.session import LIKE_ESCAPE, get_db_cursor, is_postgres, like_contains, rows_to_dicts
 from app.schemas.volume import VolumeSchema
 from app.core.config import get_settings
 from app.core.timefmt import iso_utc
@@ -86,12 +86,73 @@ async def list_volumes(
 ):
     result = await run_in_threadpool(_fetch_volumes, array_name, search, vendor, limit, offset, sort_by, sort_dir)
     await run_in_threadpool(_attach_notes, result["rows"])
+    data = [_row_to_volume(r) for r in result["rows"]]
+    cmdb_available = await run_in_threadpool(_attach_cmdb, data)
     return {
         "total": result["total"],
         "limit": limit,
         "offset": offset,
-        "data": [_row_to_volume(r) for r in result["rows"]],
+        "cmdb_available": cmdb_available,
+        "data": data,
     }
+
+
+def _attach_cmdb(volumes: List[dict]) -> bool:
+    """Set each volume's `cmdb`: the merged CMDB context (apps, SOX, environments,
+    owner teams) of the servers it is mapped to, directly or through a host group.
+    None when it maps to no host or none match. Only this page is looked up."""
+    if not is_postgres() or not volumes:
+        return False
+    from app.services import cmdb
+    try:
+        groups: Dict[tuple, List[str]] = {}
+        wanted = {(v["array_name"], g) for v in volumes for g in (v.get("host_groups") or [])}
+        if wanted:
+            arrays = sorted({a for a, _ in wanted})
+            with get_db_cursor() as cursor:
+                cursor.execute(
+                    f"SELECT array_name, hgroup_name, hosts FROM {SCHEMA}.host_groups_cache WITH (NOLOCK) "
+                    f"WHERE array_name IN ({','.join('?' * len(arrays))})", arrays)
+                for a, g, hosts in cursor.fetchall():
+                    if (a, g) in wanted:
+                        groups[(a, g)] = _safe_json(hosts)
+        names_per_vol = []
+        for v in volumes:
+            names = list(v.get("hosts") or [])
+            for g in v.get("host_groups") or []:
+                names += groups.get((v["array_name"], g), [])
+            names_per_vol.append(sorted(set(names)))
+        keys = {k for names in names_per_vol for n in names for k in cmdb.host_keys(n)}
+        keys |= {k for v in volumes for k in cmdb.host_keys(_volume_group(v))}
+        profiles = cmdb.profiles(keys)
+    except Exception:
+        return False
+    for v, names in zip(volumes, names_per_vol):
+        found, seen = [], set()
+        for n in names:
+            p = cmdb.profile_for(n, profiles)
+            if p and p.get("cmdb_name") not in seen:
+                seen.add(p.get("cmdb_name"))
+                found.append(p)
+        via = "hosts"
+        if not any(not cmdb.is_hypervisor(n, cmdb.profile_for(n, profiles)) for n in names
+                   if cmdb.profile_for(n, profiles)):
+            # Mapped only to hypervisors (or to nothing that matched): a Pure volume
+            # group is usually named after the VM or server that owns the volume.
+            vg = cmdb.profile_for(_volume_group(v), profiles)
+            if vg and not cmdb.is_hypervisor(_volume_group(v), vg):
+                found, via = [vg], "volume group"
+        merged = cmdb.merge(found)
+        if merged:
+            merged["via"] = via
+        v["cmdb"] = merged
+    return True
+
+
+def _volume_group(v: dict) -> str:
+    """Pure 'group/volume' names: the group part (often the owning VM / server)."""
+    name = v.get("volume_name") or ""
+    return name.split("/", 1)[0] if (v.get("vendor") == "pure" and "/" in name) else ""
 
 
 @router.patch("/notes")

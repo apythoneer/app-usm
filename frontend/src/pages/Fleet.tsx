@@ -14,6 +14,7 @@ import {
   capacityHex, effectiveUtilPct, useCapacityPolicy, EOL_HELP, EOL_LABELS, CAPACITY_CRIT_PCT, CAPACITY_WARN_PCT,
 } from '@/utils/capacity'
 import { openArray } from '@/components/arrays/arrayDetail'
+import { hostsApi } from '@/api/hosts'
 import { Meter, Spark, StatusIcon, STATUS, ACCENT, type StatusKey } from '@/components/overview/ui'
 
 const CSPS = ['AWS', 'Azure', 'GCP', 'On-Prem'] as const
@@ -183,6 +184,12 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
   const { data: objs } = useQuery({ queryKey: ['object-storage'], queryFn: objectStorageApi.get, staleTime: 5 * 60_000, retry: false, enabled: isGrid })
   const grid = objs?.grids.find((g) => g.monitored_as?.toLowerCase() === a.name.toLowerCase())
   const gridTenants = grid ? objs!.tenants.filter((t) => t.grid_key === grid.key) : []
+  // Who depends on the array (CMDB servers behind its hosts); the dialog's Apps & owners tab has the detail.
+  const { data: deps } = useQuery({
+    queryKey: ['hosts', 'cmdb-summary', a.name, ''],
+    queryFn: () => hostsApi.cmdbSummary({ array_name: a.name }),
+    staleTime: 5 * 60_000, retry: false, enabled: a.hosts > 0,
+  })
   const h = healthOf(a, row)
   const pct = pctOf(a, reserve)
   const eff = a.cap_effective ?? a.cap_total * (1 - reserve / 100)
@@ -195,6 +202,11 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
     ['Data reduction', a.dr != null ? `${a.dr.toFixed(2)} : 1` : '—'],
     ['Hosts · volumes', `${fmtNum(a.hosts)} · ${fmtNum(a.vols)}`],
     ['Open alerts', a.alerts ? <span className="text-[#f06a6b] font-medium">{a.alerts}</span> : '0'],
+    ...(deps?.available && deps.matched ? [['Apps & owners', (
+      <button onClick={() => openArray(a.name, 'apps')} className="hover:text-brand-400 text-right">
+        {fmtNum(deps.apps_total ?? 0)} app{deps.apps_total === 1 ? '' : 's'}
+        {deps.sox_servers ? <span style={{ color: '#fbb315' }}> · {deps.sox_servers} SOX server{deps.sox_servers === 1 ? '' : 's'}</span> : ''}
+      </button>)] as [string, React.ReactNode]] : []),
     ...(replicates && repl ? [['Replication', rel.length === 0 ? 'None reported' : (
       <button onClick={() => navigate(`/replication?array=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400"
               style={relBad.length ? { color: relBad.some((i) => i.level === 'critical') ? '#f06a6b' : '#fbb315' } : undefined}>
