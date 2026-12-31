@@ -147,6 +147,42 @@ export interface Volume {
   protection_groups?: string[]
   notes?: string
   last_updated?: string
+  /** Merged CMDB context of the servers this volume maps to; null = none match, absent = CMDB not read */
+  cmdb?: CmdbContext | null
+}
+
+/** Several servers' CMDB profiles combined (a volume mapped to many hosts). */
+export interface CmdbContext {
+  servers: number
+  environments: string[]
+  owners: string[]
+  apps: CmdbApp[]
+  sox: boolean
+  bia: boolean
+  critical: boolean
+  decom: boolean
+  /** 'hosts' = from the mapped hosts; 'volume group' = from the Pure volume-group name */
+  via?: 'hosts' | 'volume group'
+}
+
+/** Who depends on a set of hosts (fleet, vendor or one array), from the CMDB. */
+export interface CmdbSummary {
+  available: boolean
+  array_name?: string | null
+  hosts?: number
+  servers?: number
+  hypervisors?: number
+  matched?: number
+  unmatched?: number
+  match_pct?: number | null
+  sox_servers?: number
+  critical_servers?: number
+  decom_servers?: number
+  environments?: { environment: string; servers: number }[]
+  owners?: { team: string; servers: number; sox_servers: number }[]
+  apps_total?: number
+  apps?: (Omit<CmdbApp, 'tier'> & { tier?: string | null; servers: number; arrays: string[]; environments: string[] })[]
+  generated_at?: string
 }
 
 export interface Host {

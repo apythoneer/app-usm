@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Search, Filter, ChevronUp, ChevronDown, X, Download, Copy, Check } from 'lucide-react'
 import ErrorState from '@/components/common/ErrorState'
@@ -7,6 +8,7 @@ import VendorBadge from '@/components/common/VendorBadge'
 import { arraysApi } from '@/api/arrays'
 import { hostsApi } from '@/api/hosts'
 import type { ArraySummary, Host, CmdbProfile } from '@/api/types'
+import { AppList, CmdbFlags, EnvBadge } from '@/components/common/Cmdb'
 
 const PAGE_SIZE = 50
 
@@ -37,26 +39,6 @@ function SortHeader({ label, field, sortBy, sortDir, onSort, align = 'left' }: {
 }
 
 // ── CMDB context ──────────────────────────────────────────────────────────────
-
-function CmdbFlags({ p }: { p: { sox?: boolean; bia?: boolean; critical?: boolean } }) {
-  const f = [p.sox && 'SOX', p.bia && 'BIA', p.critical && 'Critical'].filter(Boolean) as string[]
-  return (
-    <>
-      {f.map((x) => (
-        <span key={x} className="ml-1 text-[10px] font-semibold px-1 py-px rounded border border-amber-500/40 text-amber-300 bg-amber-500/10">{x}</span>
-      ))}
-    </>
-  )
-}
-
-function EnvBadge({ env }: { env?: string | null }) {
-  if (!env) return <span className="text-gray-600">—</span>
-  const prod = env === 'PRODUCTION'
-  return (
-    <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${prod
-      ? 'border-blue-500/40 text-blue-300 bg-blue-500/10' : 'border-gray-600 text-gray-300 bg-gray-800'}`}>{env}</span>
-  )
-}
 
 function initiators(h: Host): string {
   const n = (v?: string) => (v ? v.split(',').filter((x) => x.trim()).length : 0)
@@ -194,13 +176,36 @@ function HostModal({ host, onClose }: { host: Host; onClose: () => void }) {
   )
 }
 
+// ── Summary tile (click toggles the matching filter) ──────────────────────────
+
+function Tile({ label, value, sub, tone, active, onClick, hint }: {
+  label: string; value: string; sub?: string; tone?: 'amber' | 'red'
+  active?: boolean; onClick?: () => void; hint?: string
+}) {
+  const valueClass = tone === 'amber' ? 'text-amber-300' : tone === 'red' ? 'text-red-300' : 'text-white'
+  return (
+    <button type="button" onClick={onClick} title={hint} aria-pressed={active}
+            className={`card text-left transition-colors hover:border-gray-500 ${active ? 'ring-1 ring-brand-500 border-brand-500/60' : ''}`}>
+      <div className="text-xs text-gray-500 uppercase tracking-wide">{label}</div>
+      <div className={`text-2xl font-semibold mt-1 ${valueClass}`}>{value}</div>
+      {sub && <div className="text-[11px] text-gray-500 mt-0.5">{sub}</div>}
+    </button>
+  )
+}
+
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function Hosts() {
-  const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [arrayFilter, setArrayFilter] = useState('')
-  const [vendorFilter, setVendorFilter] = useState('')
+  // Deep links (array details, Dashboard): /hosts?array=02yl&sox=1&env=PRODUCTION&owner=…&decom=1&q=…
+  const [params] = useSearchParams()
+  const [search, setSearch] = useState(params.get('q') || '')
+  const [debouncedSearch, setDebouncedSearch] = useState(params.get('q') || '')
+  const [arrayFilter, setArrayFilter] = useState(params.get('array') || '')
+  const [vendorFilter, setVendorFilter] = useState(params.get('vendor') || '')
+  const [envFilter, setEnvFilter] = useState(params.get('env') || '')
+  const [ownerFilter, setOwnerFilter] = useState(params.get('owner') || '')
+  const [soxOnly, setSoxOnly] = useState(params.get('sox') === '1')
+  const [decomOnly, setDecomOnly] = useState(params.get('decom') === '1')
   const [offset, setOffset] = useState(0)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState('asc')
@@ -211,7 +216,7 @@ export default function Hosts() {
     return () => clearTimeout(t)
   }, [search])
 
-  useEffect(() => { setOffset(0) }, [arrayFilter, vendorFilter])
+  useEffect(() => { setOffset(0) }, [arrayFilter, vendorFilter, envFilter, ownerFilter, soxOnly, decomOnly])
 
   const { data: arrays = [] } = useQuery<ArraySummary[]>({
     queryKey: ['arrays'],
@@ -221,6 +226,13 @@ export default function Hosts() {
 
   const uniqueArrays = useMemo(() => [...new Set(arrays.map((a) => a.array_name))].sort(), [arrays])
   const uniqueVendors = useMemo(() => [...new Set(arrays.map((a) => a.vendor))].sort(), [arrays])
+
+  // Who depends on the hosts in view (array / vendor scope): tiles + filter options.
+  const { data: summary } = useQuery({
+    queryKey: ['hosts', 'cmdb-summary', arrayFilter, vendorFilter],
+    queryFn: () => hostsApi.cmdbSummary({ array_name: arrayFilter || undefined, vendor: vendorFilter || undefined }),
+    staleTime: 5 * 60_000,
+  })
 
   function handleSort(field: string) {
     if (sortBy === field) {
@@ -233,11 +245,15 @@ export default function Hosts() {
   }
 
   const { data: result, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['hosts', arrayFilter, debouncedSearch, vendorFilter, offset, sortBy, sortDir],
+    queryKey: ['hosts', arrayFilter, debouncedSearch, vendorFilter, envFilter, ownerFilter, soxOnly, decomOnly, offset, sortBy, sortDir],
     queryFn: () => hostsApi.list({
       array_name: arrayFilter || undefined,
       search: debouncedSearch || undefined,
       vendor: vendorFilter || undefined,
+      environment: envFilter || undefined,
+      owner: ownerFilter || undefined,
+      sox: soxOnly || undefined,
+      decom: decomOnly || undefined,
       limit: PAGE_SIZE,
       offset,
       sort_by: sortBy || undefined,
@@ -248,6 +264,8 @@ export default function Hosts() {
   const hosts = result?.data ?? []
   const total = result?.total ?? 0
   const cmdbOff = result != null && result.cmdb_available === false
+  const cmdbFiltered = !!(envFilter || ownerFilter || soxOnly || decomOnly)
+  const sel = 'bg-gray-800 border border-gray-700 text-sm text-gray-200 rounded-lg px-3 py-1.5 focus:outline-none focus:border-brand-500 appearance-none cursor-pointer'
 
   return (
     <div className="space-y-4">
@@ -279,14 +297,60 @@ export default function Hosts() {
             <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-500" />
             <input
               type="text"
-              placeholder="Search hosts..."
+              placeholder="Search hosts, apps, owners…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="bg-gray-800 border border-gray-700 text-sm text-gray-200 rounded-lg pl-8 pr-3 py-1.5 focus:outline-none focus:border-brand-500 w-48"
+              className="bg-gray-800 border border-gray-700 text-sm text-gray-200 rounded-lg pl-8 pr-3 py-1.5 focus:outline-none focus:border-brand-500 w-56"
             />
           </div>
         </div>
       </div>
+
+      {summary?.available && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <Tile label="Servers in the CMDB" value={summary.match_pct != null ? `${summary.match_pct}%` : '—'}
+                sub={`${(summary.matched ?? 0).toLocaleString()} of ${((summary.matched ?? 0) + (summary.unmatched ?? 0)).toLocaleString()} servers${summary.hypervisors ? ` · ${summary.hypervisors.toLocaleString()} hypervisors not counted` : ''}`}
+                active={envFilter === 'none'} onClick={() => setEnvFilter(envFilter === 'none' ? '' : 'none')}
+                hint="Show hosts with no CMDB match" />
+          <Tile label="Production" value={(summary.environments?.find((e) => e.environment === 'PRODUCTION')?.servers ?? 0).toLocaleString()}
+                sub="servers" active={envFilter === 'PRODUCTION'}
+                onClick={() => setEnvFilter(envFilter === 'PRODUCTION' ? '' : 'PRODUCTION')} hint="Show production hosts" />
+          <Tile label="SOX servers" value={(summary.sox_servers ?? 0).toLocaleString()}
+                sub={`${(summary.critical_servers ?? 0).toLocaleString()} run a critical app`} tone="amber"
+                active={soxOnly} onClick={() => setSoxOnly(!soxOnly)} hint="Show SOX hosts" />
+          <Tile label="Being decommissioned" value={(summary.decom_servers ?? 0).toLocaleString()}
+                sub="still mapped to storage: reclaim candidates" tone={summary.decom_servers ? 'red' : undefined}
+                active={decomOnly} onClick={() => setDecomOnly(!decomOnly)} hint="Show hosts whose server the CMDB is decommissioning" />
+        </div>
+      )}
+
+      {summary?.available && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <select value={envFilter} onChange={(e) => setEnvFilter(e.target.value)} className={sel} aria-label="Environment">
+            <option value="">All environments</option>
+            {(summary.environments ?? []).map((e) => (
+              <option key={e.environment} value={e.environment}>{e.environment} ({e.servers.toLocaleString()})</option>
+            ))}
+            <option value="none">Not in the CMDB</option>
+          </select>
+          <select value={ownerFilter} onChange={(e) => setOwnerFilter(e.target.value)} className={`${sel} max-w-[16rem]`} aria-label="Owner team">
+            <option value="">All owner teams</option>
+            {(summary.owners ?? []).map((o) => (
+              <option key={o.team} value={o.team}>{o.team} ({o.servers.toLocaleString()})</option>
+            ))}
+          </select>
+          <label className="inline-flex items-center gap-1.5 text-xs text-gray-300 cursor-pointer select-none">
+            <input type="checkbox" checked={soxOnly} onChange={(e) => setSoxOnly(e.target.checked)} className="accent-amber-500" /> SOX only
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-xs text-gray-300 cursor-pointer select-none">
+            <input type="checkbox" checked={decomOnly} onChange={(e) => setDecomOnly(e.target.checked)} className="accent-red-500" /> Being decommissioned
+          </label>
+          {cmdbFiltered && (
+            <button onClick={() => { setEnvFilter(''); setOwnerFilter(''); setSoxOnly(false); setDecomOnly(false) }}
+                    className="text-xs text-brand-400 hover:text-brand-300 inline-flex items-center gap-1"><X size={12} /> Clear CMDB filters</button>
+          )}
+        </div>
+      )}
 
       <div className="card overflow-x-auto">
         {isError ? (
@@ -296,7 +360,7 @@ export default function Hosts() {
         ) : isLoading ? (
           <p className="text-gray-500 text-sm">Loading...</p>
         ) : hosts.length === 0 ? (
-          <p className="text-gray-500 text-sm py-4 text-center">No hosts found</p>
+          <p className="text-gray-500 text-sm py-4 text-center">{cmdbFiltered ? 'No hosts match these CMDB filters' : 'No hosts found'}</p>
         ) : (
           <>
             <table className="w-full text-sm">
@@ -306,9 +370,9 @@ export default function Hosts() {
                   <SortHeader label="Array" field="array_name" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
                   <SortHeader label="Vendor" field="vendor" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
                   <SortHeader label="Host Group" field="host_group" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
-                  <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide" title="CMDB environment of the server behind this host">Environment</th>
-                  <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide" title="Applications linked to the server in the CMDB">Application</th>
-                  <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide" title="Owning support team in the CMDB">Owner team</th>
+                  <SortHeader label="Environment" field="environment" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
+                  <SortHeader label="Application" field="app" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
+                  <SortHeader label="Owner team" field="support_group" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
                   <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide" title="FC WWNs, iSCSI IQNs and NVMe NQNs registered on the array (full list in the host details)">Initiators</th>
                   <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide">Volumes</th>
                 </tr>
@@ -327,11 +391,8 @@ export default function Hosts() {
                     </td>
                     <td className="px-4 py-2 text-xs text-gray-400">{h.host_group || '—'}</td>
                     <td className="px-4 py-2 text-xs"><EnvBadge env={h.cmdb?.environment} /></td>
-                    <td className="px-4 py-2 text-xs text-gray-300 whitespace-nowrap"
-                        title={h.cmdb?.apps.map((a) => `${a.acronym}: ${a.name}`).join('\n') || undefined}>
-                      {h.cmdb?.apps.length
-                        ? <>{h.cmdb.apps.slice(0, 2).map((a) => a.acronym).join(', ')}{h.cmdb.apps.length > 2 && <span className="text-gray-500"> +{h.cmdb.apps.length - 2}</span>}</>
-                        : <span className="text-gray-600">—</span>}
+                    <td className="px-4 py-2 text-xs text-gray-300 whitespace-nowrap">
+                      <AppList apps={h.cmdb?.apps ?? []} />
                       {h.cmdb && <CmdbFlags p={h.cmdb} />}
                     </td>
                     <td className="px-4 py-2 text-xs text-gray-400 whitespace-nowrap">{h.cmdb?.support_group || '—'}</td>

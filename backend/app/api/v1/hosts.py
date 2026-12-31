@@ -4,7 +4,9 @@ Hosts API — host inventory across all arrays and vendors.
 
 import json
 import logging
-from typing import List, Optional
+import time
+from datetime import datetime, timezone
+from typing import Dict, List, Optional
 from fastapi import APIRouter, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
@@ -80,16 +82,39 @@ def _fetch_hgroups(array_name: Optional[str]) -> List[dict]:
         return rows_to_dicts(cursor, cursor.fetchall())
 
 
+CMDB_SORT_COLS = {"environment", "support_group", "app"}
+
+
 @router.get("")
 async def list_hosts(
     array_name: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
     vendor: Optional[str] = Query(default=None),
+    environment: Optional[str] = Query(default=None, max_length=60,
+        description="CMDB environment (e.g. PRODUCTION); 'none' = no CMDB match"),
+    sox: Optional[bool] = Query(default=None, description="true = SOX servers only"),
+    owner: Optional[str] = Query(default=None, max_length=200, description="CMDB owner team (exact)"),
+    decom: Optional[bool] = Query(default=None, description="true = CMDB decommissioning servers only"),
     limit: int = Query(default=50, ge=1, le=5000),
     offset: int = Query(default=0, ge=0),
     sort_by: Optional[str] = Query(default=None),
     sort_dir: str = Query(default="asc"),
 ):
+    """Hosts with their CMDB profile. Search also matches application and owner team.
+
+    Plain listings page in SQL. A CMDB filter, a search or a CMDB sort needs every
+    host's profile, so those load the (few thousand) host keys, filter and sort in
+    Python, then fetch only the page's rows."""
+    cmdb_query = bool(environment or sox or owner or decom or search or (sort_by in CMDB_SORT_COLS))
+    if cmdb_query and is_postgres():
+        result = await run_in_threadpool(_fetch_hosts_cmdb, array_name, search, vendor, environment, sox,
+                                         owner, decom, limit, offset, sort_by, sort_dir)
+        if result is not None:
+            data = [_row_to_host(r) for r in result["rows"]]
+            for d, r in zip(data, result["rows"]):
+                d["cmdb"] = r.get("_cmdb")
+            return {"total": result["total"], "limit": limit, "offset": offset,
+                    "cmdb_available": True, "data": data}
     result = await run_in_threadpool(_fetch_hosts, array_name, search, vendor, limit, offset, sort_by, sort_dir)
     data = [_row_to_host(r) for r in result["rows"]]
     cmdb_available = await run_in_threadpool(_attach_cmdb, data)
@@ -100,6 +125,150 @@ async def list_hosts(
         "cmdb_available": cmdb_available,
         "data": data,
     }
+
+
+def _host_keys_rows(array_name: Optional[str], vendor: Optional[str]) -> List[dict]:
+    """Light rows (no volume lists) for every host matching the array/vendor filter."""
+    where, params = [], []
+    if array_name:
+        where.append("LOWER(array_name) = LOWER(?)")
+        params.append(array_name)
+    if vendor:
+        where.append("LOWER(vendor) = LOWER(?)")
+        params.append(vendor)
+    wc = (" WHERE " + " AND ".join(where)) if where else ""
+    with get_db_cursor() as cursor:
+        cursor.execute(f"SELECT array_name, host_name, vendor, host_group FROM {SCHEMA}.hosts_cache WITH (NOLOCK){wc}",
+                       params)
+        return rows_to_dicts(cursor, cursor.fetchall())
+
+
+def _with_profiles(rows: List[dict]) -> List[dict]:
+    from app.services import cmdb
+    profiles = cmdb.profiles({k for r in rows for k in cmdb.host_keys(r.get("host_name"))})
+    for r in rows:
+        r["cmdb"] = cmdb.profile_for(r.get("host_name"), profiles)
+    return rows
+
+
+def _cmdb_match(r: dict, search: Optional[str], environment: Optional[str], sox: Optional[bool],
+                owner: Optional[str], decom: Optional[bool]) -> bool:
+    from app.services import cmdb
+    p = r.get("cmdb")
+    if environment:
+        if environment.lower() == "none":
+            if p:
+                return False
+        elif not p or (p.get("environment") or "").upper() != environment.upper():
+            return False
+    if sox and not (p and p.get("sox")):
+        return False
+    if decom and not cmdb.is_decom(p):
+        return False
+    if owner and not (p and (p.get("support_group") or "").lower() == owner.lower()):
+        return False
+    if search:
+        q = search.lower()
+        hay = [r.get("host_name") or "", r.get("array_name") or ""]
+        if p:
+            hay += [p.get("cmdb_name") or "", p.get("support_group") or ""]
+            hay += [a["acronym"] for a in p.get("apps", [])] + [a["name"] for a in p.get("apps", [])]
+        if not any(q in h.lower() for h in hay):
+            return False
+    return True
+
+
+def _sort_value(r: dict, sort_by: Optional[str]):
+    p = r.get("cmdb") or {}
+    if sort_by == "environment":
+        return (p.get("environment") or "~").upper()
+    if sort_by == "support_group":
+        return (p.get("support_group") or "~").upper()
+    if sort_by == "app":
+        apps = p.get("apps") or []
+        return apps[0]["acronym"].upper() if apps else "~"
+    if sort_by in HOST_SORT_COLS and sort_by != "last_updated":
+        return (r.get(sort_by) or "").upper()
+    return ""
+
+
+def _fetch_hosts_cmdb(array_name, search, vendor, environment, sox, owner, decom,
+                      limit, offset, sort_by, sort_dir) -> Optional[dict]:
+    try:
+        rows = _with_profiles(_host_keys_rows(array_name, vendor))
+    except Exception as e:
+        logger.warning(f"CMDB host filter failed (falling back to plain listing): {e}")
+        return None
+    rows = [r for r in rows if _cmdb_match(r, search, environment, sox, owner, decom)]
+    rows.sort(key=lambda r: ((r.get("array_name") or "").upper(), (r.get("host_name") or "").upper()))
+    if sort_by in CMDB_SORT_COLS or (sort_by in HOST_SORT_COLS and sort_by != "last_updated"):
+        # Hosts without the value stay last in either direction.
+        have = [r for r in rows if _sort_value(r, sort_by) not in ("", "~")]
+        lack = [r for r in rows if _sort_value(r, sort_by) in ("", "~")]
+        have.sort(key=lambda r: _sort_value(r, sort_by), reverse=sort_dir.lower() == "desc")
+        rows = have + lack
+    page = rows[offset:offset + limit]
+    if not page:
+        return {"total": len(rows), "rows": []}
+    full: Dict[tuple, dict] = {}
+    with get_db_cursor() as cursor:
+        for i in range(0, len(page), 50):
+            chunk = page[i:i + 50]
+            cond = " OR ".join(["(array_name = ? AND host_name = ?)"] * len(chunk))
+            params: list = []
+            for r in chunk:
+                params += [r["array_name"], r["host_name"]]
+            cursor.execute(f"SELECT * FROM {SCHEMA}.hosts_cache WITH (NOLOCK) WHERE {cond}", params)
+            for fr in rows_to_dicts(cursor, cursor.fetchall()):
+                full.setdefault((fr.get("array_name"), fr.get("host_name")), fr)
+    out = []
+    for r in page:
+        fr = full.get((r["array_name"], r["host_name"]))
+        if fr is None:          # replaced by a collector between the two reads
+            fr = dict(r)
+        fr["_cmdb"] = r.get("cmdb")
+        out.append(fr)
+    return {"total": len(rows), "rows": out}
+
+
+_summary_cache: Dict[tuple, tuple] = {}
+SUMMARY_TTL_S = 600
+
+
+@router.get("/cmdb-summary")
+async def hosts_cmdb_summary(
+    array_name: Optional[str] = Query(default=None),
+    vendor: Optional[str] = Query(default=None),
+):
+    """Who depends on this storage: distinct servers behind the hosts (fleet, one
+    vendor or one array) rolled up by environment, owner team and application, with
+    SOX / critical / decommissioning counts. Cached 10 minutes."""
+    if not is_postgres():
+        return {"available": False}
+    key = ((array_name or "").lower(), (vendor or "").lower())
+    hit = _summary_cache.get(key)
+    if hit and time.monotonic() - hit[0] < SUMMARY_TTL_S:
+        return hit[1]
+
+    def _build() -> dict:
+        from app.services import cmdb
+        rows = _with_profiles(_host_keys_rows(array_name, vendor))
+        # Scoped to one array or vendor: also read the fleet so apps show the other arrays they use.
+        fleet = _with_profiles(_host_keys_rows(None, None)) if (array_name or vendor) else None
+        out = cmdb.summarize(rows, fleet_rows=fleet)
+        out["hosts"] = len(rows)
+        return out
+
+    try:
+        out = await run_in_threadpool(_build)
+    except Exception as e:
+        logger.warning(f"CMDB summary failed: {e}")
+        return {"available": False}
+    out.update(available=True, array_name=array_name, vendor=vendor, generated_at=iso_utc(datetime.now(timezone.utc)))
+    if len(_summary_cache) > 500:
+        _summary_cache.clear()
+    _summary_cache[key] = (time.monotonic(), out)
+    return out
 
 
 def _attach_cmdb(hosts: List[dict]) -> bool:

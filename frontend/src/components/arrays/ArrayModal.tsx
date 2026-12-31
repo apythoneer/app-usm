@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import HardwareDiagram from '@/components/hardware/HardwareDiagram'
 import CapacityReserveInfo from '@/components/common/CapacityReserveInfo'
+import AppsOwnersPanel from './AppsOwnersPanel'
+import { AppList, CmdbFlags, EnvBadge } from '@/components/common/Cmdb'
 import { arraysApi } from '@/api/arrays'
 import { volumesApi } from '@/api/volumes'
 import { hostsApi } from '@/api/hosts'
@@ -14,7 +16,7 @@ import { closeArray, useOpenArray } from './arrayDetail'
 
 // ── Array drilldown modal ─────────────────────────────────────────────────────
 
-export type DrilldownTab = 'overview' | 'hardware' | 'volumes' | 'hosts'
+export type DrilldownTab = 'overview' | 'hardware' | 'volumes' | 'hosts' | 'apps'
 
 export function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
   arrayName: string; initialTab?: DrilldownTab; onClose: () => void
@@ -52,6 +54,7 @@ export function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
     { key: 'hardware', label: 'Hardware' },
     { key: 'volumes', label: 'Volumes', count: volResult?.total },
     { key: 'hosts', label: 'Hosts', count: hostResult?.total },
+    { key: 'apps', label: 'Apps & owners' },
   ]
 
   return (
@@ -154,6 +157,8 @@ export function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
             </div>
           ) : tab === 'hardware' ? (
             <HardwareDiagram arrayName={arrayName} />
+          ) : tab === 'apps' ? (
+            <AppsOwnersPanel arrayName={arrayName} />
           ) : tab === 'volumes' ? (
             <div>
               {volumes.length === 0 ? (
@@ -200,6 +205,8 @@ export function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
                       <tr className="border-b border-gray-700/50 bg-gray-800/40">
                         <th className="px-3 py-1.5 text-left text-xs text-gray-500 uppercase">Host</th>
                         <th className="px-3 py-1.5 text-left text-xs text-gray-500 uppercase">Group</th>
+                        <th className="px-3 py-1.5 text-left text-xs text-gray-500 uppercase">Environment</th>
+                        <th className="px-3 py-1.5 text-left text-xs text-gray-500 uppercase">Application</th>
                         <th className="px-3 py-1.5 text-left text-xs text-gray-500 uppercase">WWN</th>
                         <th className="px-3 py-1.5 text-right text-xs text-gray-500 uppercase">Volumes</th>
                       </tr>
@@ -209,6 +216,8 @@ export function ArrayModal({ arrayName, initialTab = 'overview', onClose }: {
                         <tr key={h.host_name} className="hover:bg-gray-800/30">
                           <td className="px-3 py-1.5 text-xs text-gray-200 font-mono">{h.host_name}</td>
                           <td className="px-3 py-1.5 text-xs text-gray-400">{h.host_group || '—'}</td>
+                          <td className="px-3 py-1.5 text-xs"><EnvBadge env={h.cmdb?.environment} /></td>
+                          <td className="px-3 py-1.5 text-xs text-gray-300 whitespace-nowrap"><AppList apps={h.cmdb?.apps ?? []} />{h.cmdb && <CmdbFlags p={h.cmdb} />}</td>
                           <td className="px-3 py-1.5 text-xs text-gray-500 font-mono truncate max-w-[200px]">{h.wwn || h.iqn || '—'}</td>
                           <td className="px-3 py-1.5 text-xs text-gray-400 text-right">{(h.volumes ?? []).length}</td>
                         </tr>

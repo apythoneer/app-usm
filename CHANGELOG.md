@@ -289,6 +289,25 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Apps, owners and SOX across Hosts, Volumes and arrays** (#164). Builds on the CMDB
+  context from #147 (environment, owner team, applications, SOX/BIA/critical per host).
+  - **Hosts:** filter by CMDB environment (or "Not in the CMDB"), owner team, SOX only and
+    "Being decommissioned". Search also matches application and owner team, and the
+    Environment / Application / Owner team columns sort. Four tiles (CMDB match rate,
+    production servers, SOX servers, servers being decommissioned) toggle their filter.
+    Deep links: `/hosts?array=&env=&owner=&sox=1&decom=1&q=`.
+  - **Array dialog → Apps & owners tab** (also from a Fleet panel line "N apps · M SOX
+    servers"): the servers behind the array's hosts, their apps (SOX first) with the other
+    arrays they use, owner teams and environments. Hypervisor-only arrays say so.
+  - **Volumes:** an Application column and a CMDB section in the volume details, merged
+    from the servers the volume maps to (directly or through a Pure host group). Pure
+    volumes mapped only to ESX hosts fall back to their volume-group name, which is usually
+    the VM's name.
+  - `GET /hosts/cmdb-summary?array_name=&vendor=`: distinct servers by environment, owner
+    team and application, with SOX / critical / decommissioning counts (cached 10 min).
+  - `GET /hosts` gains `environment`, `sox`, `owner`, `decom`; `GET /volumes` returns `cmdb`.
+  - "Being decommissioned" = CMDB status DECOM-SOAK or decommissioned: storage still mapped
+    to those servers is a reclaim candidate.
 - **NAS quotas page** (#163). Storage → **NAS quotas** lists the tree quotas on the NetApp
   clusters and CVOs (qtrees) and the Dell Unity (trees) that the storage-ops platform collects
   daily; ORBITS collected no quotas before. Worst first, with used vs the hard limit, the last

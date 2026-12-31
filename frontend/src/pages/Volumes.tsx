@@ -10,6 +10,7 @@ import type { ArraySummary, Volume } from '@/api/types'
 import { formatBytes, formatReduction } from '@/utils/formatters'
 import toast from 'react-hot-toast'
 import { apiErrorMessage } from '@/api/client'
+import { AppList, CmdbFlags, EnvBadge } from '@/components/common/Cmdb'
 
 const PAGE_SIZE = 50
 
@@ -119,6 +120,40 @@ function VolumeModal({ volume, onClose }: { volume: Volume; onClose: () => void 
               })
             )}
           </div>
+
+          {volume.cmdb !== undefined && (
+            <div className="bg-gray-800 rounded-lg p-3">
+              <h4 className="text-xs text-gray-500 uppercase tracking-wide mb-2">CMDB</h4>
+              {volume.cmdb === null ? (
+                <p className="text-xs text-gray-500">
+                  {(volume.hosts ?? []).length || (volume.host_groups ?? []).length
+                    ? 'None of the mapped hosts match a CMDB server.' : 'Not mapped to any host.'}
+                </p>
+              ) : (
+                <>
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm">
+                    <dt className="text-gray-500">Servers</dt>
+                    <dd className="text-gray-200 text-xs">{volume.cmdb.servers}<CmdbFlags p={volume.cmdb} />
+                      {volume.cmdb.via === 'volume group' && <span className="text-gray-500"> · matched by volume-group name</span>}</dd>
+                    <dt className="text-gray-500">Environment</dt>
+                    <dd className="flex flex-wrap gap-1">{volume.cmdb.environments.length ? volume.cmdb.environments.map((e) => <EnvBadge key={e} env={e} />) : '—'}</dd>
+                    <dt className="text-gray-500">Owner team</dt><dd className="text-gray-200 text-xs">{volume.cmdb.owners.join(', ') || '—'}</dd>
+                  </dl>
+                  <h5 className="text-xs text-gray-500 mt-3 mb-1">Applications ({volume.cmdb.apps.length})</h5>
+                  {volume.cmdb.apps.length === 0 ? <p className="text-xs text-gray-600">None linked</p> : (
+                    <ul className="space-y-1">
+                      {volume.cmdb.apps.map((a) => (
+                        <li key={a.acronym} className="text-xs text-gray-300">
+                          <span className="font-medium text-gray-200">{a.acronym}</span><CmdbFlags p={a} />
+                          <span className="text-gray-500"> · {a.name}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           {/* Details */}
           <div className="bg-gray-800 rounded-lg p-3">
@@ -340,6 +375,7 @@ export default function Volumes() {
                   <SortHeader label="Reduction" field="data_reduction" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} align="right" />
                   <th className="px-4 py-2 text-right text-xs text-gray-500 uppercase tracking-wide" title="Space used by this volume's snapshots">Snap Space</th>
                   <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Hosts</th>
+                  <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide" title="Applications and SOX status of the servers this volume is mapped to (CMDB)">Application</th>
                   <th className="px-4 py-2 text-left text-xs text-gray-500 uppercase tracking-wide">Notes</th>
                 </tr>
               </thead>
@@ -367,6 +403,12 @@ export default function Volumes() {
                     <td className="px-4 py-2 text-xs text-gray-500 max-w-[180px] truncate">
                       {(v.hosts ?? []).slice(0, 3).join(', ') || '—'}
                       {(v.hosts ?? []).length > 3 && ` +${(v.hosts ?? []).length - 3}`}
+                    </td>
+                    <td className="px-4 py-2 text-xs text-gray-300 whitespace-nowrap"
+                        title={v.cmdb ? [v.cmdb.environments.join(', '), v.cmdb.owners.join(', ')].filter(Boolean).join(' · ') : undefined}>
+                      {v.cmdb
+                        ? <>{v.cmdb.apps.length ? <AppList apps={v.cmdb.apps} /> : <EnvBadge env={v.cmdb.environments[0]} />}<CmdbFlags p={v.cmdb} /></>
+                        : <span className="text-gray-600">—</span>}
                     </td>
                     <td className="px-4 py-2 max-w-[200px]">
                       <NotesCell volume={v} />
