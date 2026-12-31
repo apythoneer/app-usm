@@ -175,6 +175,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   the tables it loads.
 
 ### Changed
+- **One Licences panel on Capacity** (#174). Pure Evergreen and Cloud Volumes ONTAP licences share
+  one panel with the same term column (dates, then Current / Renew soon / Renew now / Expired with
+  days left) and aligned columns; Pure names read "Block - Performance" and "Evergreen Forever".
+- **Quieter panel headers, no self-references** (#174). Header asides keep data and chart legends
+  only; method and source notes are gone (Needs attention, Analytics, Backup, Capacity Explorer).
+  In-app text no longer says "ORBITS" ("monitored" / "not monitored" instead); the brand stays
+  in the sidebar and top bar.
 - **"Backup operations" is now "Commvault backups"** (#158) in the sidebar, breadcrumb, search
   and page title, so the page says which backup product it covers. The URL (`/backup`) is unchanged.
 - **Fleet table with a detail panel, and grouped alerts (#157).**

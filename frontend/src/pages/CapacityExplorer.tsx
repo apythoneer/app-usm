@@ -310,7 +310,7 @@ export default function CapacityExplorer() {
 
         {/* Capacity trend */}
         <div className="card">
-          <h3 className="text-sm font-semibold text-gray-300 mb-2">Capacity Trend <span className="text-gray-600 text-xs">— Used · Free · Reserve ({reserve}%), {kpi.n} arrays · complete days (UTC), gaps up to {FILL_DAYS}d carried forward</span></h3>
+          <h3 className="text-sm font-semibold text-gray-300 mb-2">Capacity Trend</h3>
           {isError ? (
             <p className="text-red-400 text-sm py-8 text-center">Failed to load capacity history.</p>
           ) : isLoading ? (
@@ -335,7 +335,7 @@ export default function CapacityExplorer() {
 
         {/* Per-array list */}
         <div className="card">
-          <h3 className="text-sm font-semibold text-gray-300 mb-2">By Array <span className="text-gray-600 text-xs">— as of the last complete day, busiest first</span></h3>
+          <h3 className="text-sm font-semibold text-gray-300 mb-2">By Array</h3>
           <div className="overflow-x-auto max-h-96 overflow-y-auto">
             <table className="w-full text-xs">
               <thead className="text-gray-500 sticky top-0 bg-gray-900/80">
@@ -431,7 +431,7 @@ function EffectiveCapacity({ rows, reserve }: { rows: EffRow[]; reserve: number 
     <div className="card">
       <div className="flex items-baseline justify-between mb-3 gap-3 flex-wrap">
         <h3 className="text-sm font-semibold text-gray-300">
-          Effective capacity <span className="text-gray-600 text-xs">— used ÷ effective usable (vendor usable − {reserve}% reserve)</span>
+          Effective capacity
         </h3>
         <span className="text-[11px] text-gray-500 flex items-center gap-3">
           <span className="flex items-center gap-1"><span className="inline-block w-px h-3 bg-amber-400" />{CAPACITY_WARN_PCT}% warning</span>

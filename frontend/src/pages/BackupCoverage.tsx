@@ -196,7 +196,7 @@ export default function BackupCoverage() {
       {data && s && (
         <>
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-            <StatCard label="Servers" value={fmtInt(s.servers)} sub={env === 'ALL' ? 'on ORBITS storage' : `${env.toLowerCase()}, on ORBITS storage`} />
+            <StatCard label="Servers" value={fmtInt(s.servers)} sub={env === 'ALL' ? 'on monitored storage' : `${env.toLowerCase()}, on monitored storage`} />
             <StatCard label="Protected" tone="protected" value={pct == null ? '—' : `${pct.toFixed(1)}%`} sub={`${fmtInt(s.protected)} servers`} />
             <StatCard label="At risk" tone="at_risk" value={fmtInt(s.at_risk)} sub={`no clean job in ${days === 1 ? '24 h' : `${days} days`}`} />
             <StatCard label="Not backed up" tone="not_backed_up" value={fmtInt(s.not_backed_up)} sub={`no job since ${fmtDate(data.data_since)}`} />
@@ -262,7 +262,7 @@ export default function BackupCoverage() {
               <TeamGaps rows={data.rows} />
               <div className="card text-[11px] text-gray-500 space-y-1.5">
                 <p className="text-xs font-semibold text-gray-400">How this is worked out</p>
-                <p>Each host on an ORBITS array is matched by name to its CMDB server, then to Commvault backup jobs for that client.</p>
+                <p>Each host on a monitored array is matched by name to its CMDB server, then to Commvault backup jobs for that client.</p>
                 <p>Covers Commvault only. Databases backed up with native tools (e.g. Oracle RMAN) or cloud snapshots show as gaps, and clustered or VIP clients can too.</p>
                 <p>Left out: {fmtInt(s.hypervisors_excluded)} hypervisor hosts (their VMs are backed up instead) and {fmtInt(s.array_hosts_not_in_cmdb)} array hosts with no CMDB match.</p>
                 <p>Job data from {fmtDate(data.data_since)}. Refreshed every 10 minutes.</p>

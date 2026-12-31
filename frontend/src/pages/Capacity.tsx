@@ -25,8 +25,7 @@ import {
   effectiveUsableLabel, effectiveUtilPct, useCapacityPolicy, CAPACITY_COLORS, splitCapacity, EOL_HELP,
 } from '@/utils/capacity'
 import CapacityReserveInfo from '@/components/common/CapacityReserveInfo'
-import Pure1LicensesPanel from '@/components/lifecycle/Pure1LicensesPanel'
-import CvoLicensesPanel from '@/components/lifecycle/CvoLicensesPanel'
+import LicencesPanel from '@/components/lifecycle/LicencesPanel'
 import LongHistoryPanel from '@/components/capacity/LongHistoryPanel'
 
 
@@ -1089,8 +1088,7 @@ export default function Capacity() {
 
           {!!fleet.eol_arrays && <EolNotice fleet={fleet} />}
 
-          <Pure1LicensesPanel />
-          <CvoLicensesPanel />
+          <LicencesPanel />
 
           {/* ── Capacity Trends ─────────────────────────────────────────── */}
           <FleetGrowthSummary />

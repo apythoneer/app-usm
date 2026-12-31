@@ -11,7 +11,7 @@ import { fmtDateTime } from '@/utils/time'
 
 const SHORT = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' } as const
 type View = 'affecting' | 'critical' | 'all' | 'single_fabric'
-const VIEWS: [View, string][] = [['affecting', 'Affecting ORBITS'], ['critical', 'Critical'], ['all', 'All alerts'], ['single_fabric', 'Single-fabric hosts']]
+const VIEWS: [View, string][] = [['affecting', 'Affecting monitored'], ['critical', 'Critical'], ['all', 'All alerts'], ['single_fabric', 'Single-fabric hosts']]
 const KINDS: SanKind[] = ['optics', 'maps', 'switch_health', 'hw_event']
 
 function Tile({ label, value, sub, tone, onClick }: { label: string; value: string; sub?: string; tone?: string; onClick?: () => void }) {
@@ -72,8 +72,8 @@ export default function SanFabric() {
         <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-semibold tracking-tight text-gray-100">SAN fabric</h1>
           <span className="text-[13px] text-gray-400">
-            {d ? `${d.switches.total} Brocade and Cisco switches · fabric alerts and the ORBITS hosts and arrays behind them`
-              : 'Fabric alerts and the ORBITS hosts and arrays behind them'}
+            {d ? `${d.switches.total} Brocade and Cisco switches · fabric alerts and the monitored hosts and arrays behind them`
+              : 'Fabric alerts and the monitored hosts and arrays behind them'}
             {d && <> · as of {fmtDateTime(d.generated_at, SHORT)}</>}
           </span>
         </div>
@@ -101,7 +101,7 @@ export default function SanFabric() {
                   sub={`${cov.logged_in.toLocaleString()} of ${cov.host_wwns.toLocaleString()} WWNs logged in`} />
             <Tile label="Critical" value={String(d.counts.critical)} tone={d.counts.critical ? STATUS.critical.color : undefined}
                   sub="alarm optics, dropped frames, hardware" onClick={() => setParam('view', 'critical')} />
-            <Tile label="Affecting ORBITS" value={`${d.affected.arrays} arrays`} tone={d.affected.arrays ? STATUS.warning.color : undefined}
+            <Tile label="Affecting monitored" value={`${d.affected.arrays} arrays`} tone={d.affected.arrays ? STATUS.warning.color : undefined}
                   sub={`${d.affected.hosts} hosts behind alerting ports`} onClick={() => setParam('view', null)} />
             <Tile label="Single-fabric hosts" value={cov.single_fabric_hosts.toLocaleString()} tone={cov.single_fabric_hosts ? STATUS.warning.color : undefined}
                   sub={`no fabric redundancy (of ${cov.multi_wwn_hosts.toLocaleString()})`} onClick={() => setParam('view', 'single_fabric')} />
@@ -158,7 +158,7 @@ export default function SanFabric() {
                     <th className="font-medium pb-2 pt-1 px-3 w-[110px]">Status</th>
                     <th className="font-medium pb-2 pt-1 px-3">Alert</th>
                     <th className="font-medium pb-2 pt-1 px-3 w-[190px]">Switch · port</th>
-                    <th className="font-medium pb-2 pt-1 px-3 w-[230px]">ORBITS arrays</th>
+                    <th className="font-medium pb-2 pt-1 px-3 w-[230px]">Monitored arrays</th>
                     <th className="font-medium pb-2 pt-1 px-3 w-[80px] text-right">Hosts</th>
                     <th className="font-medium pb-2 pt-1 px-3 w-[120px] text-right">Last seen</th>
                   </tr>
@@ -166,7 +166,7 @@ export default function SanFabric() {
                 <tbody>
                   {items.length === 0 && (
                     <tr><td colSpan={6} className="text-center text-gray-400 py-8">
-                      {view === 'affecting' && !s && !kind ? 'No fabric alert touches an ORBITS host or array.' : 'Nothing matches these filters.'}
+                      {view === 'affecting' && !s && !kind ? 'No fabric alert touches a monitored host or array.' : 'Nothing matches these filters.'}
                     </td></tr>
                   )}
                   {items.map((a) => {
@@ -209,7 +209,7 @@ export default function SanFabric() {
                                     ))}
                                     {a.hosts_total > a.hosts.length && <span className="text-gray-500">+{a.hosts_total - a.hosts.length} more</span>}
                                   </div>
-                                ) : <p className="text-gray-500">{a.isl ? 'An inter-switch link: it carries traffic between switches, not one host.' : 'No ORBITS host is logged in behind it.'}</p>}
+                                ) : <p className="text-gray-500">{a.isl ? 'An inter-switch link: it carries traffic between switches, not one host.' : 'No monitored host is logged in behind it.'}</p>}
                                 {a.rule && <p className="text-gray-500">MAPS rule <span className="font-mono">{a.rule}</span></p>}
                                 {a.port_name && <p className="text-gray-500">Port name <span className="font-mono">{a.port_name}</span></p>}
                               </div>

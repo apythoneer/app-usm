@@ -15,7 +15,7 @@ import { fmtDateTime } from '@/utils/time'
 const SHORT = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' } as const
 
 type View = 'problems' | 'offline' | 'drift' | 'all'
-const VIEWS: [View, string][] = [['problems', 'Needs attention'], ['offline', 'Offline in ORBITS'], ['drift', 'Sheet drift'], ['all', 'All']]
+const VIEWS: [View, string][] = [['problems', 'Needs attention'], ['offline', 'Offline'], ['drift', 'Sheet drift'], ['all', 'All']]
 
 function statusOf(i: InventoryItem): { status: StatusKey; label: string } {
   if (i.level === 'critical') return { status: 'critical', label: i.wrong_zone ? 'Wrong zone' : 'Unreachable' }
@@ -219,7 +219,7 @@ export default function InventoryHealth() {
                     <th scope="col" className="font-medium pb-2 pt-1 px-3 w-[130px]">Status</th>
                     <th scope="col" className="font-medium pb-2 pt-1 px-3">Array</th>
                     {runners.map((r) => <th key={r.id} scope="col" className="font-medium pb-2 pt-1 px-3 w-[170px]">From {zoneLabel(r.zone)}</th>)}
-                    <th scope="col" className="font-medium pb-2 pt-1 px-3 w-[110px]">In ORBITS</th>
+                    <th scope="col" className="font-medium pb-2 pt-1 px-3 w-[110px]">Monitored</th>
                     <th scope="col" className="font-medium pb-2 pt-1 px-3 w-[90px] text-right">Drift</th>
                   </tr>
                 </thead>
@@ -270,7 +270,7 @@ export default function InventoryHealth() {
                               <div className="flex flex-col gap-3 pl-[19px]">
                                 {i.offline_reachable && (
                                   <p className="text-[12.5px]" style={{ color: STATUS.warning.color }}>
-                                    Offline in ORBITS although its {zoneLabel(i.zone)} runner reaches it: the network path is fine, so check the
+                                    Offline although its {zoneLabel(i.zone)} runner reaches it: the network path is fine, so check the
                                     array's credentials in Settings or the {zoneLabel(i.zone)} collector.
                                   </p>
                                 )}
@@ -299,7 +299,7 @@ export default function InventoryHealth() {
           {sheetOnly.length > 0 && (view === 'drift' || view === 'problems' || view === 'all') && (
             <section aria-labelledby="sheet-only-h" className="bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 flex flex-col gap-2 min-w-0">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 id="sheet-only-h" className="panel-title">Sheet rows not monitored in ORBITS</h2>
+                <h2 id="sheet-only-h" className="panel-title">Sheet rows not monitored</h2>
                 <span className="text-xs text-gray-500">{sheetOnly.length} difference{sheetOnly.length === 1 ? '' : 's'}{sheetOnlyInfo ? ` · ${sheetOnlyInfo} info not shown` : ''}</span>
               </div>
               <div className="overflow-x-auto"><DriftTable rows={sheetOnly} showDevice /></div>

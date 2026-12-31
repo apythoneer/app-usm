@@ -27,7 +27,7 @@ function ArrayName({ name, monitored }: { name: string | null; monitored: boolea
         : <span className="font-mono text-gray-300 truncate">{name}</span>}
       {monitored !== true && (
         <span className="shrink-0 text-[10px] px-1.5 py-px rounded border border-gray-700 text-gray-500"
-              title={monitored === false ? 'This array is disabled in ORBITS, so ORBITS does not collect from it' : 'Not an ORBITS array'}>
+              title={monitored === false ? 'This array is disabled, so it isn\'t collected' : 'Not a monitored array'}>
           {monitored === false ? 'not monitored' : 'external'}
         </span>
       )}

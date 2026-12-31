@@ -74,8 +74,8 @@ function GridCard({ g, selected, onSelect }: { g: Grid; selected: boolean; onSel
         ) : (
           <span className="shrink-0 text-[10.5px] px-1.5 py-px rounded border border-[#5a4a1c] text-[#fbb315]"
             title={g.in_inventory.length
-              ? `ORBITS does not collect from this grid: ${g.in_inventory.join(', ')} ${g.in_inventory.length === 1 ? 'is' : 'are'} in the inventory but disabled`
-              : 'ORBITS does not collect from this grid'}>
+              ? `This grid isn't collected: ${g.in_inventory.join(', ')} ${g.in_inventory.length === 1 ? 'is' : 'are'} in the inventory but disabled`
+              : 'This grid isn\'t collected'}>
             not monitored
           </span>
         )}
@@ -199,7 +199,7 @@ export default function ObjectStorage() {
                   sub={fastest ? `${fastest.name} (${fastest.grid_label}), last ${th?.growth_days ?? 30} days` : 'no growth'} />
             <Tile label="First grid to fill" value={soonest ? monthYear(soonest.full_date) : '—'}
                   sub={soonest ? `${soonest.label} at ${tb(soonest.growth_per_day_tb)} a day` : 'no grid is filling'} />
-            <Tile label="Not monitored by ORBITS" value={unmonitored.length.toLocaleString()}
+            <Tile label="Not monitored" value={unmonitored.length.toLocaleString()}
                   tone={unmonitored.length ? STATUS.warning.color : undefined}
                   sub={unmonitored.length ? `${unmonitored.map((g) => g.label).join(', ')} (${tb(unmonitored.reduce((s, g) => s + (g.used_tb ?? 0), 0))} of data)` : 'every grid is collected'} />
           </section>

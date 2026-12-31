@@ -147,7 +147,7 @@ function DatadogHelp({ onClose }: { onClose: () => void }) {
       <p>
         Datadog then groups related events into a work item, and the work item opens one ServiceNow incident
         (or joins one already open). The incident is created by Datadog; its number isn't shown here yet.
-        When the alert clears on the array, ORBITS sends Datadog a recovery.
+        When the alert clears on the array, Datadog gets a recovery.
       </p>
       <p className="text-gray-500">Paging is off in the dev environment, so nothing shows as paged there.</p>
     </div>
@@ -240,7 +240,7 @@ function AlertDetail({ alert, colSpan, grouped }: { alert: Alert; colSpan: numbe
               ? <>
                   <span className="text-green-400">Resolved{alert.closed ? ` · ${fmtTs(alert.closed)}` : ''}</span>
                   <div className="text-gray-500"
-                       title="ORBITS resolves an alert when the array stops reporting it. Alerts aren't resolved by hand here.">
+                       title="An alert resolves when the array stops reporting it. Alerts aren't resolved by hand here.">
                     by Auto (cleared on array) · open {fmtDuration(alert.opened, alert.closed)}
                   </div>
                 </>

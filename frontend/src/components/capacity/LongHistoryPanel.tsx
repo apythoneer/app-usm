@@ -193,10 +193,10 @@ export default function LongHistoryPanel() {
 
           <div className="text-xs text-gray-500 space-y-1.5 border-t border-gray-800 pt-3">
             <p>
-              ORBITS's own history starts in June 2026; earlier months come from the storage-ops
+              Collected history starts in June 2026; earlier months come from the storage-ops
               platform, which has recorded every pool daily since {fleet?.first_month ? monthLabel(fleet.first_month) : '2020'}.
-              Each array's history is scaled by the ratio between ORBITS and the platform over the
-              last {data.rules.calibration_days} days, so it ends at ORBITS's own numbers
+              Each array's history is scaled by the ratio between collected data and the platform over the
+              last {data.rules.calibration_days} days, so it ends at the collected numbers
               {!isFleet && data.k_usable != null && data.k_used != null && (
                 <> (here: usable ×{data.k_usable.toFixed(2)}, used ×{data.k_used.toFixed(2)})</>
               )}.
