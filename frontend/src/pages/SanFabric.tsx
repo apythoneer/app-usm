@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, Search } from 'lucide-react'
 import { clsx } from 'clsx'
@@ -227,7 +227,8 @@ export default function SanFabric() {
           <p className="text-xs text-gray-500">
             An SFP is Critical past its alarm threshold and Warning past its warning threshold, on Online ports with a login only
             (unused optics are skipped). MAPS violations of the last {d.maps_hours} hours are Warning; frame loss and Class 3
-            timeouts (dropped frames) are Critical. MARGINAL switches are Warning; open hardware events keep their severity.
+            timeouts (dropped frames) are Critical. MARGINAL switches are Warning; open hardware events keep their severity
+            (<Link to="/alerts?scope=hardware&status=all" className="text-brand-300 hover:underline">history in Alerts</Link>).
             Hosts and arrays are matched by the WWNs logged in behind each port. A host is single-fabric when it has two or more
             WWNs and every login is on one fabric. Data from the storage-ops collection platform.
           </p>

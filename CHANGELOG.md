@@ -302,6 +302,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Switch and filer hardware events on the Alerts page** (#175). A **Switches & filers** source
+  next to Arrays lists Cisco/Brocade switch hardware events (module, power, fan, error-disabled
+  ports, EEM log events) and 7-Mode filer shelf / disk / aggregate events from the collection
+  platform, with the same severity and Active / Resolved / All filters (resolved within 7, 30 or
+  90 days). Port events name the monitored arrays and hosts logged in behind the port; switch
+  names link to the SAN fabric page. Open critical events with no monitored array behind them
+  (today: a powered-down fabric module on cioms0b02) join Overview's Needs attention.
+  `GET /san/hw-events`; `/san/summary` gains open hardware counts. Shelf "information condition"
+  events, logged as high but cleared within one poll, are Info.
 - **Cloud Volumes ONTAP licence term** (#173). The NetApp collector now reads each cluster's
   licence packages from ONTAP (`/cluster/licensing/licenses`); the CVO licence end date (the `cloud`
   package) becomes a lifecycle item, so Overview and the expiring list warn 90 days ahead and go

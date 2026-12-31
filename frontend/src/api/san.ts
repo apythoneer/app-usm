@@ -37,6 +37,54 @@ export interface SanSummary {
   maps_hours: number
   sources: Record<string, string>
   worst: Omit<SanAlert, 'hosts'>[]
+  hardware?: {
+    open: Record<HwLevel, number>
+    critical: Pick<HwEvent, 'source' | 'system' | 'component' | 'port' | 'title' | 'detail' | 'first_seen' | 'arrays' | 'hosts_total'>[]
+  }
+}
+
+export type HwLevel = 'critical' | 'warning' | 'info'
+export type HwStatus = 'active' | 'resolved' | 'all'
+
+/** A switch or 7-Mode filer hardware event (open, or cleared within the window). */
+export interface HwEvent {
+  id: string
+  source: 'switch' | 'filer'
+  level: HwLevel
+  system: string
+  system_key: string
+  vendor: string | null
+  site: string | null
+  component: string | null
+  /** Set for switch port events. */
+  port: string | null
+  port_name: string | null
+  title: string
+  /** Severity as the platform logged it. */
+  severity: string | null
+  detail: string | null
+  first_seen: string | null
+  last_seen: string | null
+  cleared_at: string | null
+  active: boolean
+  occurrences: number
+  /** A one-off switch log entry (EEM): cleared as soon as it is read, so it has no duration. */
+  log_event: boolean
+  /** Filers: whether the filer is a monitored array. Null for switches. */
+  monitored: boolean | null
+  /** Monitored arrays and hosts logged in behind the port (port events), or on the switch (open switch-wide events). */
+  arrays: string[]
+  hosts: { array_name: string; host_name: string }[]
+  hosts_total: number
+}
+
+export interface HwEventList {
+  available: boolean
+  generated_at?: string
+  days?: number
+  counts: { active?: Record<HwLevel, number>; resolved?: number }
+  total: number
+  items: HwEvent[]
 }
 
 export interface SanAlertList extends Omit<SanSummary, 'worst'> { total: number; items: SanAlert[] }
@@ -80,6 +128,8 @@ export const sanApi = {
   alerts: () => apiClient.get<SanAlertList>('/san/alerts', { timeout: 90_000, params: { level: 'all' } }).then((r) => r.data),
   hosts: (issue: SanHostIssue['issue']) =>
     apiClient.get<{ total: number; items: SanHostIssue[] }>('/san/hosts', { timeout: 90_000, params: { issue } }).then((r) => r.data),
+  hwEvents: (params: { status: HwStatus; level?: HwLevel; days?: number }) =>
+    apiClient.get<HwEventList>('/san/hw-events', { timeout: 90_000, params }).then((r) => r.data),
   path: (array: string, host: string) =>
     apiClient.get<SanPath>('/san/path', { timeout: 90_000, params: { array, host } }).then((r) => r.data),
 }

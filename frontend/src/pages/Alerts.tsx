@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, Fragment } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Filter, ChevronUp, ChevronDown, ChevronRight, Repeat, HelpCircle, X, CircleDot, CheckCircle2, Clock, AlertTriangle, XCircle, Info, Layers } from 'lucide-react'
 import ErrorState from '@/components/common/ErrorState'
@@ -8,6 +8,7 @@ import VendorBadge from '@/components/common/VendorBadge'
 import { arraysApi } from '@/api/arrays'
 import { alertsApi } from '@/api/alerts'
 import { settingsApi } from '@/api/settings'
+import { sanApi, type HwEvent } from '@/api/san'
 import { vendorName } from '@/utils/formatters'
 import type { Alert, ArraySummary, Severity } from '@/api/types'
 import { fmtDateTime, parseUtc } from '@/utils/time'
@@ -15,6 +16,9 @@ import { fmtDateTime, parseUtc } from '@/utils/time'
 const PAGE_SIZE = 50
 const SEVERITIES: Severity[] = ['critical', 'warning', 'info']
 type StatusFilter = 'active' | 'resolved' | 'all'
+type Scope = 'arrays' | 'hardware'
+const HW_DAYS = [7, 30, 90]
+const SWITCH_VENDOR: Record<string, string> = { cisco: 'Cisco', brocade: 'Brocade' }
 const STATUSES: { key: StatusFilter; label: string }[] = [
   { key: 'active', label: 'Active' },
   { key: 'resolved', label: 'Resolved' },
@@ -312,6 +316,83 @@ function GroupInstances({ alert }: { alert: Alert }) {
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 
+// ── Switch and filer hardware events ──────────────────────────────────────────
+
+function HardwareTable({ items, showResolved }: { items: HwEvent[]; showResolved: boolean }) {
+  const th = 'px-3 pb-2 pt-1 text-left text-[11px] font-medium text-gray-500 uppercase tracking-[.04em] whitespace-nowrap'
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-[13px]">
+        <thead>
+          <tr className="border-b border-gray-800">
+            <th scope="col" className={th}>Severity</th>
+            <th scope="col" className={th}>System</th>
+            <th scope="col" className={`${th} w-[34%]`}>Event</th>
+            <th scope="col" className={th}>Behind it</th>
+            <th scope="col" className={`${th} text-right`}>Occurrences</th>
+            <th scope="col" className={th}>Opened</th>
+            <th scope="col" className={th}>Last seen</th>
+            {showResolved && <th scope="col" className={th}>Resolved</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((e) => {
+            const kind = e.source === 'switch'
+              ? ['Switch', e.vendor ? (SWITCH_VENDOR[e.vendor] ?? vendorName(e.vendor)) : null, e.site]
+              : ['7-Mode filer', e.site, e.monitored ? null : 'not monitored']
+            const hosts = e.hosts.map((h) => `${h.host_name} (${h.array_name})`).join('\n')
+            return (
+              <tr key={e.id} className="border-b border-[#1f242d] hover:bg-gray-800/30 align-top">
+                <td className="px-3 py-2.5"><SeverityLabel severity={e.level} /></td>
+                <td className="px-3 py-2.5 whitespace-nowrap">
+                  {e.source === 'switch'
+                    ? <Link to={`/san?view=all&q=${encodeURIComponent(e.system)}`} className="font-mono text-gray-100 hover:text-brand-300"
+                            title="Open on the SAN fabric page">{e.system}</Link>
+                    : <span className="font-mono text-gray-100">{e.system}</span>}
+                  <span className="block text-[11.5px] text-gray-500">{kind.filter(Boolean).join(' · ')}</span>
+                </td>
+                <td className="px-3 py-2.5 max-w-0 w-[34%]">
+                  <span className="block text-gray-200 truncate">
+                    {e.title}
+                    {e.component && <span className="text-gray-400"> · <span className="font-mono">{e.component}</span></span>}
+                    {e.port_name && <span className="text-gray-500"> ({e.port_name})</span>}
+                  </span>
+                  {e.detail && <span className="block text-[11.5px] text-gray-500 truncate" title={e.detail}>{e.detail}</span>}
+                </td>
+                <td className="px-3 py-2.5 whitespace-nowrap" title={hosts || undefined}>
+                  {e.arrays.length
+                    ? <>
+                        <span className="text-gray-200">{e.arrays.slice(0, 3).join(', ')}{e.arrays.length > 3 ? ` +${e.arrays.length - 3}` : ''}</span>
+                        {e.hosts_total > 0 && <span className="block text-[11.5px] text-gray-500 tabular-nums">{e.hosts_total} host{e.hosts_total === 1 ? '' : 's'}</span>}
+                      </>
+                    : <span className="text-gray-600">—</span>}
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums">
+                  {e.occurrences > 1
+                    ? <span className="inline-flex items-center gap-1 text-gray-200"><Repeat size={11} className="text-gray-500" aria-hidden />{e.occurrences.toLocaleString()}×</span>
+                    : <span className="text-gray-500">1×</span>}
+                </td>
+                <td className="px-3 py-2.5 whitespace-nowrap tabular-nums" title={e.first_seen || ''}>
+                  <span className="text-gray-300">{fmtTs(e.first_seen)}</span>
+                  <span className="block text-[11.5px] text-gray-500">
+                    {e.log_event ? 'log event' : `${e.active ? 'open' : 'lasted'} ${fmtDuration(e.first_seen, e.cleared_at, e.active)}`}
+                  </span>
+                </td>
+                <td className="px-3 py-2.5 text-gray-400 whitespace-nowrap tabular-nums" title={e.last_seen || ''}>{fmtTs(e.last_seen)}</td>
+                {showResolved && (
+                  <td className="px-3 py-2.5 whitespace-nowrap tabular-nums" title={e.cleared_at || ''}>
+                    {e.cleared_at ? <span className="text-[#53c556]">{fmtTs(e.cleared_at)}</span> : <span className="text-gray-600">—</span>}
+                  </td>
+                )}
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 export default function Alerts() {
   // Deep links: /alerts?array=09rw&severity=critical&status=resolved
   const [params] = useSearchParams()
@@ -329,6 +410,9 @@ export default function Alerts() {
   const [expanded, setExpanded] = useState<number | null>(null)
   const [pagedOnly, setPagedOnly] = useState(false)
   const [showDdHelp, setShowDdHelp] = useState(false)
+  const [scope, setScope] = useState<Scope>(params.get('scope') === 'hardware' ? 'hardware' : 'arrays')
+  const [hwDays, setHwDays] = useState(30)
+  const hw = scope === 'hardware'
 
   // Grouping applies to the Active view (one row per open problem); history lists every row.
   const isGrouped = grouped && status === 'active'
@@ -372,7 +456,25 @@ export default function Alerts() {
       sort_by: sortBy || undefined,
       sort_dir: sortDir,
     }),
+    enabled: !hw,
   })
+
+  // Switch and 7-Mode filer hardware events (SAN data; unavailable off Postgres, then the switch is hidden).
+  const hwOpenQ = useQuery({
+    queryKey: ['hw-events', 'active'],
+    queryFn: () => sanApi.hwEvents({ status: 'active' }),
+    staleTime: 5 * 60_000,
+    retry: false,
+  })
+  const hwQ = useQuery({
+    queryKey: ['hw-events', status, severity, hwDays],
+    queryFn: () => sanApi.hwEvents({ status, level: severity === 'unknown' ? undefined : severity, days: hwDays }),
+    enabled: hw,
+    staleTime: 60_000,
+  })
+  const hwAvailable = !!hwOpenQ.data?.available
+  const hwOpen = hwOpenQ.data?.counts.active
+  const hwOpenN = hwOpen ? hwOpen.critical + hwOpen.warning : 0
 
   const alerts = result?.data ?? []
   const total = result?.total ?? 0
@@ -399,14 +501,31 @@ export default function Alerts() {
         <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-semibold tracking-tight text-gray-100">Alerts</h1>
           <span className="text-[13px] text-gray-400 tabular-nums">
-            {total.toLocaleString()} {isGrouped ? 'open problems, repeats on one array grouped' : status === 'active' ? 'open alerts' : 'alerts'}
+            {hw
+              ? `${(hwQ.data?.total ?? 0).toLocaleString()} ${status === 'active' ? 'open hardware events' : `hardware events${status === 'resolved' ? ' resolved' : ''} in the last ${hwDays} days`}`
+              : `${total.toLocaleString()} ${isGrouped ? 'open problems, repeats on one array grouped' : status === 'active' ? 'open alerts' : 'alerts'}`}
           </span>
         </div>
-        <span className="text-xs text-gray-500">Click ▸ or double-click a row for details</span>
+        {!hw && <span className="text-xs text-gray-500">Click ▸ or double-click a row for details</span>}
       </header>
 
       {/* Filters: one row */}
       <div className="flex flex-wrap gap-2 items-center">
+        {(hwAvailable || hw) && (
+          <div role="group" aria-label="Source" className="inline-flex bg-gray-900 border border-gray-800 rounded-lg p-0.5">
+            {([['arrays', 'Arrays'], ['hardware', 'Switches & filers']] as [Scope, string][]).map(([k, label]) => (
+              <button key={k} aria-pressed={scope === k} onClick={() => setScope(k)}
+                className={`text-xs px-3 py-1 rounded-md inline-flex items-center gap-1.5 ${scope === k ? 'bg-[#262d3a] text-gray-100' : 'text-gray-400 hover:text-gray-200'}`}>
+                {label}
+                {k === 'hardware' && hwOpenN > 0 && (
+                  <span className={`text-[10.5px] tabular-nums rounded-full px-1.5 ${hwOpen?.critical ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/20 text-amber-300'}`}
+                        title={`${hwOpenN} open: ${hwOpen?.critical ?? 0} critical, ${hwOpen?.warning ?? 0} warning`}>{hwOpenN}</span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div role="group" aria-label="Severity" className="inline-flex bg-gray-900 border border-gray-800 rounded-lg p-0.5">
           {([undefined, ...SEVERITIES] as (Severity | undefined)[]).map((s) => (
             <button key={s ?? 'all'} aria-pressed={severity === s}
@@ -417,6 +536,7 @@ export default function Alerts() {
           ))}
         </div>
 
+        {!hw && <>
         <div className="relative">
           <Filter size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-500" />
           <select value={vendorFilter} onChange={(e) => setVendorFilter(e.target.value)} className={`${select} pl-7`} aria-label="Vendor">
@@ -445,6 +565,13 @@ export default function Alerts() {
             ? 'bg-violet-500/15 text-violet-300 border-violet-500/30'
             : 'text-gray-400 border-gray-800 bg-gray-900 hover:border-gray-700'}`}
         >Paged only</button>
+        </>}
+
+        {hw && status !== 'active' && (
+          <select value={hwDays} onChange={(e) => setHwDays(Number(e.target.value))} className={select} aria-label="Resolved within">
+            {HW_DAYS.map((d) => <option key={d} value={d}>Last {d} days</option>)}
+          </select>
+        )}
 
         {/* Status filter: Active / Resolved / All */}
         <div role="group" aria-label="Status" className="ml-auto inline-flex bg-gray-900 border border-gray-800 rounded-lg p-0.5">
@@ -461,6 +588,22 @@ export default function Alerts() {
       {pagedOnly && <DatadogSendBanner />}
 
       {/* Table */}
+      {hw ? (
+        <div className="card px-2 pt-3 pb-2">
+          {hwQ.isError ? (
+            <ErrorState what="hardware events" error={hwQ.error} onRetry={() => hwQ.refetch()} />
+          ) : hwQ.isLoading ? (
+            <p className="text-gray-500 text-sm px-3 py-4">Loading…</p>
+          ) : !hwQ.data?.items.length ? (
+            <p className="text-gray-400 text-sm py-6 text-center">No hardware events match these filters.</p>
+          ) : (
+            <HardwareTable items={hwQ.data.items} showResolved={showResolved} />
+          )}
+          <p className="text-[11.5px] text-gray-500 px-3 pt-2">
+            Shelf “information condition” events show as Info: they clear within one poll.
+          </p>
+        </div>
+      ) : (
       <div className="card px-2 pt-3 pb-2">
         {isError ? (
           <ErrorState what="alerts" error={error} onRetry={() => refetch()} />
@@ -569,6 +712,7 @@ export default function Alerts() {
           </>
         )}
       </div>
+      )}
     </div>
   )
 }
