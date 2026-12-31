@@ -308,6 +308,24 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   - API: `GET /api/v1/inventory/summary` and `GET /api/v1/inventory?level=` (15-min cache,
     Postgres only). Reads `stormart.inv_target`, `inv_reachability` and `inv_drift`
     (`sheet = 'storage'`, open) read-only.
+- **Host paths page** (#165). Storage → **Host paths**: do hosts with storage mapped reach
+  their Pure and Hitachi arrays redundantly?
+  - **One path** (critical): Pure "Single Controller", or a Hitachi host logged in through a
+    single port. **Degraded** (warning): Pure "Uneven" / "Unused Port", or a Hitachi host
+    with some registered WWNs not logged in. **No path**: volumes mapped but the host is not
+    logged in at all (usually off, standby or a stale definition such as a scaled-away
+    Kubernetes node); listed separately as a cleanup / reclaim list, not counted as alarms.
+  - Only hosts with volumes mapped are rated. Each host shows its paths, volume / LUN count
+    and CMDB environment, apps (SOX first) and owner team; filters for vendor, array, SOX.
+  - **Hitachi pool subscription**: provisioned capacity against the pool's logical capacity
+    (after data reduction) and its physical capacity, 30-day change, use against the
+    array's own thresholds. Warning at `HITACHI_POOL_SUB_WARN_PCT` (85), critical at
+    `HITACHI_POOL_SUB_CRIT_PCT` (100) or past threshold 2.
+  - Sidebar badge (hosts with one path), Overview "Needs attention" items, Fleet panel lines
+    (host paths per array, pool subscription). `GET /paths`, `GET /paths/summary`
+    (cached 15 min). Sources: storage-ops platform `pure_dim_host`,
+    `hitachi_bridge_host_group_wwn` / `_lun`, `hitachi_dim_port_login`,
+    `hitachi_fact_pool_capacity`, `hitachi_dim_pool` (read-only).
 - **Apps, owners and SOX across Hosts, Volumes and arrays** (#164). Builds on the CMDB
   context from #147 (environment, owner team, applications, SOX/BIA/critical per host).
   - **Hosts:** filter by CMDB environment (or "Not in the CMDB"), owner team, SOX only and

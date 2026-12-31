@@ -16,6 +16,7 @@ import {
 } from '@/utils/capacity'
 import { openArray } from '@/components/arrays/arrayDetail'
 import { hostsApi } from '@/api/hosts'
+import { pathsApi, pathsFor } from '@/api/paths'
 import { Meter, Spark, StatusIcon, STATUS, ACCENT, type StatusKey } from '@/components/overview/ui'
 
 const CSPS = ['AWS', 'Azure', 'GCP', 'On-Prem'] as const
@@ -194,6 +195,11 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
     queryFn: () => hostsApi.cmdbSummary({ array_name: a.name }),
     staleTime: 5 * 60_000, retry: false, enabled: a.hosts > 0,
   })
+  // Host paths (Pure / Hitachi) and Hitachi pool subscription; shared with the Host paths page summary.
+  const pathVendor = ['pure', 'hitachi'].includes(a.vendor.toLowerCase())
+  const { data: pathSum } = useQuery({ queryKey: ['paths-summary'], queryFn: pathsApi.summary, staleTime: 5 * 60_000, retry: false, enabled: pathVendor })
+  const pa = pathsFor(pathSum, a.name)
+  const pools = (pathSum?.pools ?? []).filter((p) => p.array_name.toLowerCase() === a.name.toLowerCase())
   const h = healthOf(a, row)
   const pct = pctOf(a, reserve)
   const eff = a.cap_effective ?? a.cap_total * (1 - reserve / 100)
@@ -211,6 +217,19 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
         {fmtNum(deps.apps_total ?? 0)} app{deps.apps_total === 1 ? '' : 's'}
         {deps.sox_servers ? <span style={{ color: '#fbb315' }}> · {deps.sox_servers} SOX server{deps.sox_servers === 1 ? '' : 's'}</span> : ''}
       </button>)] as [string, React.ReactNode]] : []),
+    ...(pathVendor && pathSum?.available ? [['Host paths', (
+      <button onClick={() => navigate(`/paths?array=${encodeURIComponent(a.name)}${pa && !pa.critical && !pa.warning && pa.not_connected ? '&view=not_connected' : ''}`)}
+              className="hover:text-brand-400 text-right"
+              style={pa?.critical ? { color: '#f06a6b' } : pa?.warning ? { color: '#fbb315' } : undefined}>
+        {!pa ? 'All redundant'
+          : [pa.critical && `${pa.critical} one path`, pa.warning && `${pa.warning} degraded`, pa.not_connected && `${pa.not_connected} no path`].filter(Boolean).join(' · ')}
+      </button>)] as [string, React.ReactNode]] : []),
+    ...pools.map((p) => [pools.length > 1 ? `Pool ${p.pool_id} subscribed` : 'Pool subscribed', (
+      <button onClick={() => navigate('/paths')} className="hover:text-brand-400 text-right"
+              title={`${p.label ?? `Pool ${p.pool_id}`}: provisioned capacity is ${(p.subscription_pct ?? 0).toFixed(0)}% of logical capacity${p.physical_subscription_pct != null ? `, ${p.physical_subscription_pct.toFixed(0)}% of physical` : ''}`}
+              style={p.level === 'critical' ? { color: '#f06a6b' } : p.level === 'warning' ? { color: '#fbb315' } : undefined}>
+        {(p.subscription_pct ?? 0).toFixed(0)}% of logical
+      </button>)] as [string, React.ReactNode]),
     ...(replicates && repl ? [['Replication', rel.length === 0 ? 'None reported' : (
       <button onClick={() => navigate(`/replication?array=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400"
               style={relBad.length ? { color: relBad.some((i) => i.level === 'critical') ? '#f06a6b' : '#fbb315' } : undefined}>

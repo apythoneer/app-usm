@@ -5,6 +5,7 @@ import type { LifecycleResponse, Pure1Response } from '@/api/lifecycle'
 import type { CollectorReach } from '@/api/scheduler'
 import { fmtLag, type ReplicationResponse } from '@/api/replication'
 import type { QuotaSummary } from '@/api/quotas'
+import type { PathsSummary } from '@/api/paths'
 import type { ObjectStorageResponse } from '@/api/objectStorage'
 import { zoneLabel, type InventorySummary } from '@/api/inventory'
 import { vendorName } from '@/utils/formatters'
@@ -22,6 +23,9 @@ const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warni
 export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, inventory }: {
   fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
   replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; inventory?: InventorySummary
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, paths }: {
+  fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
+  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; paths?: PathsSummary
 }) {
   const navigate = useNavigate()
   const items: Item[] = []
@@ -74,6 +78,31 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
       title: <>{qc} NAS quota{qc === 1 ? '' : 's'} full or nearly full</>,
       sub: w ? `Worst: ${w.name} on ${w.system}, ${w.reason.charAt(0).toLowerCase()}${w.reason.slice(1)}` : 'See NAS quotas',
       go: () => navigate('/quotas'),
+    })
+  }
+
+  // Hosts with one path to their array (a single failure cuts them off).
+  const pc = paths?.available ? paths.counts.critical : 0
+  if (pc) {
+    const top = paths!.arrays.find((a) => a.critical) ?? paths!.arrays[0]
+    items.push({
+      rank: 28, status: 'critical', label: 'Critical',
+      title: <>{pc} host{pc === 1 ? '' : 's'} with one path to the array</>,
+      sub: `${paths!.sox_at_risk ? `${paths!.sox_at_risk} run SOX apps · ` : ''}most on ${top.array_name} (${top.critical})`,
+      go: () => navigate('/paths'),
+    })
+  }
+  // Hitachi pools subscribed past the warning level.
+  const hp = (paths?.pools ?? []).filter((p) => p.level !== 'healthy')
+  if (hp.length) {
+    items.push({
+      rank: hp.some((p) => p.level === 'critical') ? 29 : 46, status: hp.some((p) => p.level === 'critical') ? 'critical' : 'warning',
+      label: hp.some((p) => p.level === 'critical') ? 'Critical' : 'Warning',
+      title: hp.length === 1
+        ? <>Hitachi pool on {hp[0].array_name} {(hp[0].subscription_pct ?? 0).toFixed(0)}% subscribed</>
+        : <>{hp.length} Hitachi pools {paths!.thresholds?.pool_sub_warn_pct ?? 85}%+ subscribed</>,
+      sub: hp.map((p) => `${p.array_name} ${(p.subscription_pct ?? 0).toFixed(0)}%`).join(' · '),
+      go: () => navigate('/paths'),
     })
   }
 
