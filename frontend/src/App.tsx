@@ -8,6 +8,8 @@ import Alerts from '@/pages/Alerts'
 import Replication from '@/pages/Replication'
 import Quotas from '@/pages/Quotas'
 import SanFabric from '@/pages/SanFabric'
+import InventoryHealth from '@/pages/InventoryHealth'
+import HostPaths from '@/pages/HostPaths'
 import ObjectStorage from '@/pages/ObjectStorage'
 import Analytics from '@/pages/Analytics'
 import Capacity from '@/pages/Capacity'
@@ -31,8 +33,10 @@ export default function App() {
           <Route path="alerts" element={<Alerts />} />
           <Route path="replication" element={<Replication />} />
           <Route path="quotas" element={<Quotas />} />
+          <Route path="paths" element={<HostPaths />} />
           <Route path="object-storage" element={<ObjectStorage />} />
           <Route path="san" element={<SanFabric />} />
+          <Route path="inventory" element={<InventoryHealth />} />
           <Route path="analytics" element={<Analytics />} />
           <Route path="capacity" element={<Capacity />} />
           <Route path="backup" element={<BackupOps />} />

@@ -306,6 +306,43 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     and `/san/path?array=&host=`. 15-min cache, Postgres only. Reads the platform's `brocade_*`,
     `cisco_*` and `ops_switch_hw_event` tables, the array port tables and the Hitachi host-group
     WWNs, all read-only.
+- **Inventory health page** (#166). Storage → **Inventory health** shows, for every enabled
+  array, whether the inventory platform's daily probe runners (AWS `aws-eks`, Azure
+  `azure-k8s`) reach it (DNS, ports, TLS, latency), and where the storage inventory sheet
+  disagrees with the array (code level, serial, model, FQDN, not seen).
+  - Rated **Unreachable** (no runner gets through), **Wrong zone** (the runner of the array's
+    own collector zone fails but another succeeds: move its zone), or **Sheet drift**.
+    Code levels missing from the sheet are informational, not rated.
+  - Explains offline arrays: on prod the 6 unreachable arrays (AWS/GCP CVOs with no API port
+    open) are offline for network reasons. "Offline but reachable" points at credentials
+    or the collector instead.
+  - Arrays match their probe target by name, FQDN, short name or IP. A400 cluster entries
+    (`<cluster>-mgmt`, the n2 node) match the cluster target.
+  - Sheet rows that match no ORBITS array are listed separately.
+  - Also: sidebar badge (critical count), a Wrong-zone item in Needs attention, the
+    not-reporting item now says how many arrays are unreachable, and a **Network reach**
+    line in the Fleet array panel.
+  - API: `GET /api/v1/inventory/summary` and `GET /api/v1/inventory?level=` (15-min cache,
+    Postgres only). Reads `stormart.inv_target`, `inv_reachability` and `inv_drift`
+    (`sheet = 'storage'`, open) read-only.
+- **Host paths page** (#165). Storage → **Host paths**: do hosts with storage mapped reach
+  their Pure and Hitachi arrays redundantly?
+  - **One path** (critical): Pure "Single Controller", or a Hitachi host logged in through a
+    single port. **Degraded** (warning): Pure "Uneven" / "Unused Port", or a Hitachi host
+    with some registered WWNs not logged in. **No path**: volumes mapped but the host is not
+    logged in at all (usually off, standby or a stale definition such as a scaled-away
+    Kubernetes node); listed separately as a cleanup / reclaim list, not counted as alarms.
+  - Only hosts with volumes mapped are rated. Each host shows its paths, volume / LUN count
+    and CMDB environment, apps (SOX first) and owner team; filters for vendor, array, SOX.
+  - **Hitachi pool subscription**: provisioned capacity against the pool's logical capacity
+    (after data reduction) and its physical capacity, 30-day change, use against the
+    array's own thresholds. Warning at `HITACHI_POOL_SUB_WARN_PCT` (85), critical at
+    `HITACHI_POOL_SUB_CRIT_PCT` (100) or past threshold 2.
+  - Sidebar badge (hosts with one path), Overview "Needs attention" items, Fleet panel lines
+    (host paths per array, pool subscription). `GET /paths`, `GET /paths/summary`
+    (cached 15 min). Sources: storage-ops platform `pure_dim_host`,
+    `hitachi_bridge_host_group_wwn` / `_lun`, `hitachi_dim_port_login`,
+    `hitachi_fact_pool_capacity`, `hitachi_dim_pool` (read-only).
 - **Apps, owners and SOX across Hosts, Volumes and arrays** (#164). Builds on the CMDB
   context from #147 (environment, owner team, applications, SOX/BIA/critical per host).
   - **Hosts:** filter by CMDB environment (or "Not in the CMDB"), owner team, SOX only and

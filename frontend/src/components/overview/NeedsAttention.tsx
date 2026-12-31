@@ -5,8 +5,10 @@ import type { LifecycleResponse, Pure1Response } from '@/api/lifecycle'
 import type { CollectorReach } from '@/api/scheduler'
 import { fmtLag, type ReplicationResponse } from '@/api/replication'
 import type { QuotaSummary } from '@/api/quotas'
+import type { PathsSummary } from '@/api/paths'
 import type { ObjectStorageResponse } from '@/api/objectStorage'
 import type { SanSummary } from '@/api/san'
+import { zoneLabel, type InventorySummary } from '@/api/inventory'
 import { vendorName } from '@/utils/formatters'
 import { fmtDay } from '@/utils/time'
 import { openArray } from '@/components/arrays/arrayDetail'
@@ -22,6 +24,12 @@ const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warni
 export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, san }: {
   fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
   replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; san?: SanSummary
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, inventory }: {
+  fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
+  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; inventory?: InventorySummary
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, paths }: {
+  fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
+  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; paths?: PathsSummary
 }) {
   const navigate = useNavigate()
   const items: Item[] = []
@@ -77,6 +85,31 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
     })
   }
 
+  // Hosts with one path to their array (a single failure cuts them off).
+  const pc = paths?.available ? paths.counts.critical : 0
+  if (pc) {
+    const top = paths!.arrays.find((a) => a.critical) ?? paths!.arrays[0]
+    items.push({
+      rank: 28, status: 'critical', label: 'Critical',
+      title: <>{pc} host{pc === 1 ? '' : 's'} with one path to the array</>,
+      sub: `${paths!.sox_at_risk ? `${paths!.sox_at_risk} run SOX apps · ` : ''}most on ${top.array_name} (${top.critical})`,
+      go: () => navigate('/paths'),
+    })
+  }
+  // Hitachi pools subscribed past the warning level.
+  const hp = (paths?.pools ?? []).filter((p) => p.level !== 'healthy')
+  if (hp.length) {
+    items.push({
+      rank: hp.some((p) => p.level === 'critical') ? 29 : 46, status: hp.some((p) => p.level === 'critical') ? 'critical' : 'warning',
+      label: hp.some((p) => p.level === 'critical') ? 'Critical' : 'Warning',
+      title: hp.length === 1
+        ? <>Hitachi pool on {hp[0].array_name} {(hp[0].subscription_pct ?? 0).toFixed(0)}% subscribed</>
+        : <>{hp.length} Hitachi pools {paths!.thresholds?.pool_sub_warn_pct ?? 85}%+ subscribed</>,
+      sub: hp.map((p) => `${p.array_name} ${(p.subscription_pct ?? 0).toFixed(0)}%`).join(' · '),
+      go: () => navigate('/paths'),
+    })
+  }
+
   // StorageGRID tenants at or near their quota (the API lists them worst first).
   for (const lvl of ['critical', 'warning'] as const) {
     const ts = (objects?.tenants ?? []).filter((t) => t.level === lvl)
@@ -101,6 +134,14 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
       title: <>{w.title} on {w.switch}{w.port ? ` ${w.port}` : ''}</>,
       sub: `Serves ${w.arrays.slice(0, 3).join(', ')}${w.arrays.length > 3 ? ` +${w.arrays.length - 3}` : ''}${w.hosts_total ? ` · ${w.hosts_total} host${w.hosts_total === 1 ? '' : 's'}` : ''} · ${w.detail}`,
       go: () => navigate('/san?view=critical'),
+  // Arrays whose own collector zone can't reach them although another runner can (fix: move zone).
+  const wz = (inventory?.worst ?? []).filter((w) => w.wrong_zone)
+  if (inventory?.wrong_zone) {
+    items.push({
+      rank: 24, status: 'critical', label: 'Critical',
+      title: <>{inventory.wrong_zone} array{inventory.wrong_zone === 1 ? '' : 's'} polled from a zone that can't reach {inventory.wrong_zone === 1 ? 'it' : 'them'}</>,
+      sub: wz[0] ? `${wz[0].array_name}: ${wz[0].reason}` : `See Inventory health (${zoneLabel(inventory.home_zone)} is the home zone)`,
+      go: () => navigate('/inventory'),
     })
   }
 
@@ -128,11 +169,13 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
   const stale = (fleet?.stale_arrays ?? 0) + (fleet?.never_collected_arrays ?? 0)
   if (stale > 0) {
     const partial = reach.filter((r) => r.ok < r.total).map((r) => `${vendorName(r.vendor)} ${r.ok}/${r.total}`)
+    const net = inventory?.offline_explained ?? 0
     items.push({
       rank: 50, status: 'warning', label: 'Warning',
       title: <>{stale} arrays have not reported in {fleet?.freshness_hours ?? 24} h</>,
-      sub: partial.length ? `Collector reach: ${partial.join(', ')}` : `${fleet?.never_collected_arrays ?? 0} never collected`,
-      go: () => navigate('/fleet?view=stale'),
+      sub: net ? `${net} not reachable on the network from any runner${inventory?.offline_reachable ? ` · ${inventory.offline_reachable} reachable (credentials or collector)` : ''}`
+        : partial.length ? `Collector reach: ${partial.join(', ')}` : `${fleet?.never_collected_arrays ?? 0} never collected`,
+      go: () => navigate(net ? '/inventory?view=offline' : '/fleet?view=stale'),
     })
   }
 

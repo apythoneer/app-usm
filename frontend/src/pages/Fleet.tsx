@@ -7,6 +7,7 @@ import { arraysApi } from '@/api/arrays'
 import { replicationApi } from '@/api/replication'
 import { quotasApi, systemsFor } from '@/api/quotas'
 import { sanApi } from '@/api/san'
+import { inventoryApi, zoneLabel } from '@/api/inventory'
 import { objectStorageApi } from '@/api/objectStorage'
 import type { FleetArray, ArrayTableRow } from '@/api/types'
 import { ago, fmtDateTime, fmtDay } from '@/utils/time'
@@ -16,6 +17,7 @@ import {
 } from '@/utils/capacity'
 import { openArray } from '@/components/arrays/arrayDetail'
 import { hostsApi } from '@/api/hosts'
+import { pathsApi, pathsFor } from '@/api/paths'
 import { Meter, Spark, StatusIcon, STATUS, ACCENT, type StatusKey } from '@/components/overview/ui'
 
 const CSPS = ['AWS', 'Azure', 'GCP', 'On-Prem'] as const
@@ -189,12 +191,20 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
   const { data: san } = useQuery({ queryKey: ['san-alerts'], queryFn: sanApi.alerts, staleTime: 5 * 60_000, retry: false })
   const sanA = (san?.items ?? []).filter((x) => x.arrays.some((n) => n.toLowerCase() === a.name.toLowerCase()))
   const sanCrit = sanA.filter((x) => x.level === 'critical').length
+  // Network reach from the inventory platform's runners + storage-sheet drift (shared with Inventory health).
+  const { data: inv } = useQuery({ queryKey: ['inventory'], queryFn: inventoryApi.all, staleTime: 5 * 60_000, retry: false })
+  const ri = inv?.items.find((i) => i.array_name.toLowerCase() === a.name.toLowerCase())
   // Who depends on the array (CMDB servers behind its hosts); the dialog's Apps & owners tab has the detail.
   const { data: deps } = useQuery({
     queryKey: ['hosts', 'cmdb-summary', a.name, ''],
     queryFn: () => hostsApi.cmdbSummary({ array_name: a.name }),
     staleTime: 5 * 60_000, retry: false, enabled: a.hosts > 0,
   })
+  // Host paths (Pure / Hitachi) and Hitachi pool subscription; shared with the Host paths page summary.
+  const pathVendor = ['pure', 'hitachi'].includes(a.vendor.toLowerCase())
+  const { data: pathSum } = useQuery({ queryKey: ['paths-summary'], queryFn: pathsApi.summary, staleTime: 5 * 60_000, retry: false, enabled: pathVendor })
+  const pa = pathsFor(pathSum, a.name)
+  const pools = (pathSum?.pools ?? []).filter((p) => p.array_name.toLowerCase() === a.name.toLowerCase())
   const h = healthOf(a, row)
   const pct = pctOf(a, reserve)
   const eff = a.cap_effective ?? a.cap_total * (1 - reserve / 100)
@@ -212,6 +222,19 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
         {fmtNum(deps.apps_total ?? 0)} app{deps.apps_total === 1 ? '' : 's'}
         {deps.sox_servers ? <span style={{ color: '#fbb315' }}> · {deps.sox_servers} SOX server{deps.sox_servers === 1 ? '' : 's'}</span> : ''}
       </button>)] as [string, React.ReactNode]] : []),
+    ...(pathVendor && pathSum?.available ? [['Host paths', (
+      <button onClick={() => navigate(`/paths?array=${encodeURIComponent(a.name)}${pa && !pa.critical && !pa.warning && pa.not_connected ? '&view=not_connected' : ''}`)}
+              className="hover:text-brand-400 text-right"
+              style={pa?.critical ? { color: '#f06a6b' } : pa?.warning ? { color: '#fbb315' } : undefined}>
+        {!pa ? 'All redundant'
+          : [pa.critical && `${pa.critical} one path`, pa.warning && `${pa.warning} degraded`, pa.not_connected && `${pa.not_connected} no path`].filter(Boolean).join(' · ')}
+      </button>)] as [string, React.ReactNode]] : []),
+    ...pools.map((p) => [pools.length > 1 ? `Pool ${p.pool_id} subscribed` : 'Pool subscribed', (
+      <button onClick={() => navigate('/paths')} className="hover:text-brand-400 text-right"
+              title={`${p.label ?? `Pool ${p.pool_id}`}: provisioned capacity is ${(p.subscription_pct ?? 0).toFixed(0)}% of logical capacity${p.physical_subscription_pct != null ? `, ${p.physical_subscription_pct.toFixed(0)}% of physical` : ''}`}
+              style={p.level === 'critical' ? { color: '#f06a6b' } : p.level === 'warning' ? { color: '#fbb315' } : undefined}>
+        {(p.subscription_pct ?? 0).toFixed(0)}% of logical
+      </button>)] as [string, React.ReactNode]),
     ...(replicates && repl ? [['Replication', rel.length === 0 ? 'None reported' : (
       <button onClick={() => navigate(`/replication?array=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400"
               style={relBad.length ? { color: relBad.some((i) => i.level === 'critical') ? '#f06a6b' : '#fbb315' } : undefined}>
@@ -231,6 +254,12 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
       <button onClick={() => navigate(`/san?view=all&q=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400 text-right"
               style={{ color: sanCrit ? '#f06a6b' : '#fbb315' }} title={sanA.slice(0, 3).map((x) => `${x.title} (${x.switch}${x.port ? ' ' + x.port : ''})`).join('; ')}>
         {sanA.length} fabric alert{sanA.length === 1 ? '' : 's'}{sanCrit ? ` · ${sanCrit} critical` : ''}
+    ...(ri && ri.verdict !== 'unprobed' ? [['Network reach', (
+      <button onClick={() => navigate(`/inventory?view=all&q=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400 text-right"
+              style={ri.reach_level === 'critical' ? { color: '#f06a6b' } : undefined} title={ri.reason}>
+        {ri.verdict === 'none' ? 'Unreachable from every runner' : ri.wrong_zone ? `Wrong zone: only ${ri.probes.filter((p) => p.reachable).map((p) => zoneLabel(p.zone)).join(', ')} reaches it`
+          : ri.verdict === 'all' ? `From ${ri.probes.map((p) => zoneLabel(p.zone)).join(' and ')}` : `From ${ri.probes.filter((p) => p.reachable).map((p) => zoneLabel(p.zone)).join(', ')} only`}
+        {ri.drift_open ? <span style={{ color: '#fbb315' }}> · {ri.drift_open} sheet difference{ri.drift_open === 1 ? '' : 's'}</span> : ''}
       </button>)] as [string, React.ReactNode]] : []),
     ['Lifecycle', a.eol ? `${EOL_LABELS[a.eol] ?? 'End of life'}${a.eosl_date ? ` · EOSL ${a.eosl_date}` : ''}` : a.eosl_date ? `Active · EOSL ${a.eosl_date}` : 'Active'],
     ['Last collected', a.collected_at
