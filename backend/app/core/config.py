@@ -223,6 +223,9 @@ class Settings(BaseSettings):
     # Hitachi pool subscription (provisioned / logical capacity): host paths page
     hitachi_pool_sub_warn_pct: float = Field(default=85, alias="HITACHI_POOL_SUB_WARN_PCT")
     hitachi_pool_sub_crit_pct: float = Field(default=100, alias="HITACHI_POOL_SUB_CRIT_PCT")
+    # Snapshot coverage page: a snapshot older than this is stale (HPE, Hitachi, ZFS, Unity,
+    # and Pure volumes outside a scheduled protection group)
+    snapshot_stale_hours: float = Field(default=48, alias="SNAPSHOT_STALE_HOURS")
     # StorageGRID tenant quotas (Object storage page): share of the quota used, or days
     # until the last 30 days' trend fills it.
     tenant_quota_warn_pct: float = Field(default=80, alias="TENANT_QUOTA_WARN_PCT")

@@ -7,6 +7,7 @@ import { arraysApi } from '@/api/arrays'
 import { replicationApi } from '@/api/replication'
 import { quotasApi, systemsFor } from '@/api/quotas'
 import { sanApi } from '@/api/san'
+import { protectionApi, protectionFor } from '@/api/protection'
 import { inventoryApi, zoneLabel } from '@/api/inventory'
 import { objectStorageApi } from '@/api/objectStorage'
 import type { FleetArray, ArrayTableRow } from '@/api/types'
@@ -205,6 +206,9 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
   const { data: pathSum } = useQuery({ queryKey: ['paths-summary'], queryFn: pathsApi.summary, staleTime: 5 * 60_000, retry: false, enabled: pathVendor })
   const pa = pathsFor(pathSum, a.name)
   const pools = (pathSum?.pools ?? []).filter((p) => p.array_name.toLowerCase() === a.name.toLowerCase())
+  // Snapshot coverage of the array's volumes (shared with the Snapshot coverage page summary).
+  const { data: prot } = useQuery({ queryKey: ['protection-summary'], queryFn: protectionApi.summary, staleTime: 5 * 60_000, retry: false })
+  const pr = protectionFor(prot, a.name)
   const h = healthOf(a, row)
   const pct = pctOf(a, reserve)
   const eff = a.cap_effective ?? a.cap_total * (1 - reserve / 100)
@@ -249,6 +253,13 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
       <button onClick={() => navigate(`/object-storage?grid=${encodeURIComponent(grid.key.split(':').pop() ?? '')}`)} className="hover:text-brand-400">
         {gridTenants.length} tenant{gridTenants.length === 1 ? '' : 's'} · {grid.buckets ?? 0} bucket{grid.buckets === 1 ? '' : 's'}
         {grid.full_date ? ` · full by ${new Date(grid.full_date).toLocaleDateString([], { month: 'short', year: 'numeric', timeZone: 'UTC' })}` : ''}
+      </button>)] as [string, React.ReactNode]] : []),
+    ...(pr ? [['Snapshots', (
+      <button onClick={() => navigate(`/snapshots?array=${encodeURIComponent(pr.array_name)}${pr.critical || pr.warning ? '' : '&view=all'}`)}
+              className="hover:text-brand-400 text-right"
+              style={pr.critical ? { color: '#f06a6b' } : pr.warning ? { color: '#fbb315' } : undefined}>
+        {(pr.coverage_pct ?? 0).toFixed(0)}% of {pr.total.toLocaleString()} covered
+        {pr.critical ? ` · ${pr.critical} schedule${pr.critical === 1 ? '' : 's'} stopped` : ''}{pr.warning ? ` · ${pr.warning} unprotected` : ''}
       </button>)] as [string, React.ReactNode]] : []),
     ...(sanA.length ? [['SAN fabric', (
       <button onClick={() => navigate(`/san?view=all&q=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400 text-right"

@@ -12,6 +12,7 @@ import { quotasApi } from '@/api/quotas'
 import { pathsApi } from '@/api/paths'
 import { objectStorageApi } from '@/api/objectStorage'
 import { sanApi } from '@/api/san'
+import { protectionApi } from '@/api/protection'
 import { inventoryApi } from '@/api/inventory'
 import { fmtDateTime } from '@/utils/time'
 import KpiTiles from '@/components/overview/KpiTiles'
@@ -39,6 +40,7 @@ export default function Dashboard() {
   const objQ = useQuery({ queryKey: ['object-storage'], queryFn: objectStorageApi.get, staleTime: 5 * 60_000, retry: false })
   const sanQ = useQuery({ queryKey: ['san-summary'], queryFn: sanApi.summary, staleTime: 5 * 60_000, retry: false })
   const invQ = useQuery({ queryKey: ['inventory-summary'], queryFn: inventoryApi.summary, staleTime: 5 * 60_000, retry: false })
+  const protQ = useQuery({ queryKey: ['protection-summary'], queryFn: protectionApi.summary, staleTime: 5 * 60_000, retry: false })
   const [exporting, setExporting] = useState(false)
 
   const fleet = fleetQ.data, rows = rowsQ.data
@@ -90,7 +92,7 @@ export default function Dashboard() {
       <div className="flex flex-wrap gap-3.5">
         <CapacityChart trend={trendQ.data} />
         <NeedsAttention fleet={fleet} rows={rows} lifecycle={lifeQ.data} pure1={pure1Q.data} reach={reach} replication={replQ.data}
-          quotas={quotaQ.data} objects={objQ.data} paths={pathQ.data} san={sanQ.data} inventory={invQ.data} />
+          quotas={quotaQ.data} objects={objQ.data} paths={pathQ.data} san={sanQ.data} inventory={invQ.data} protection={protQ.data} />
       </div>
 
       <div className="grid gap-3.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))' }}>
