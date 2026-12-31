@@ -30,6 +30,12 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed Teams post logs only the HTTP status or exception type, never the URL.
 
 ### Fixed
+- **Snapshot coverage no longer flags thousands of Pure volumes by mid-day** (#171). The
+  platform lists each array's snapshots once a day, so a 6-hourly schedule was judged
+  against the clock and looked stopped by the afternoon (4,372 false "Schedule stopped" on
+  dev). Every vendor is now judged at its array's last collection; a collection older than
+  48 h falls back to the clock, so a stalled collection still shows. Items carry
+  `collected_at`.
 - **Settings: Paging scope grid uses the full card width** (#159) instead of stopping at its
   content width; vendor names read HPE / NetApp rather than Hpe / Netapp.
 - **Sidebar shows the real version** (#159), read from `/settings` (was a hard-coded "v3.0").

@@ -28,6 +28,8 @@ Levels:
             by replication and backup, so this is coverage, not an alert.
   ok        a recent snapshot, or an ONTAP snapshot policy
 Volumes created within SNAPSHOT_STALE_HOURS are ok until their first schedule runs.
+Ages are measured at each array's last collection (the platform lists snapshots once a
+day), not against the clock; a collection older than SNAPSHOT_STALE_HOURS is not trusted.
 """
 
 import json
@@ -35,7 +37,7 @@ import logging
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Query
@@ -149,6 +151,21 @@ LEFT JOIN (
 ) s ON s.target_key = f.target_key AND s.storage_resource_id = f.storage_resource_id
 WHERE f.is_current AND NOT f.is_deleted
 """
+# When the platform last listed each array (its snapshot inventory is collected once a day,
+# so ages are judged at that moment, not against the clock).
+LISTED_SQL = {
+    "pure": "SELECT target_key, max(collected_at) FROM stormart.pure_dim_volume "
+            "WHERE is_current AND NOT is_deleted GROUP BY 1",
+    "hpe": "SELECT target_key, max(collected_at) FROM stormart.hpe_dim_volume "
+           "WHERE is_current AND NOT is_deleted GROUP BY 1",
+    "hitachi": "SELECT target_key, max(collected_at) FROM stormart.hitachi_fact_snapshot "
+               "WHERE snapshot_date >= CURRENT_DATE - 3 GROUP BY 1",
+    "zfs": "SELECT target_key, max(collected_at) FROM stormart.zfs_dim_filesystem "
+           "WHERE is_current AND NOT is_deleted GROUP BY 1",
+    "unity": "SELECT target_key, max(collected_at) FROM stormart.unity_dim_filesystem "
+             "WHERE is_current AND NOT is_deleted GROUP BY 1",
+}
+LISTED_BASIS = "before the last collection"
 
 
 def _aware(ts):
@@ -184,11 +201,12 @@ def age_text(hours: float) -> str:
 
 def rate(vendor: str, last_snap, created, now: datetime, stale_h: float,
          scheduled: bool = False, freq_h: Optional[float] = None, groups: Optional[str] = None,
-         policy: Optional[str] = None) -> tuple:
-    """(level, reason) for one volume. Dates are timezone-aware or None."""
+         policy: Optional[str] = None, basis: str = "ago") -> tuple:
+    """(level, reason) for one volume. Dates are timezone-aware or None. ``now`` is the
+    moment the array's snapshots were listed; ``basis`` words that in the reason."""
     age = (now - last_snap).total_seconds() / 3600 if last_snap else None
     new = created is not None and (now - created).total_seconds() / 3600 <= stale_h
-    last = f"last snapshot {age_text(age)} ago" if age is not None else "no snapshot on the array"
+    last = f"last snapshot {age_text(max(age, 0))} {basis}" if age is not None else "no snapshot on the array"
 
     if vendor == "netapp":
         if (policy or "").strip().lower() in ("", "none"):
@@ -267,6 +285,21 @@ def _collect() -> dict:
     items: List[dict] = []
     sources: Dict[str, str] = {}
 
+    def listed(vendor: str) -> Dict[str, datetime]:
+        try:
+            return {tk: _aware(ts) for tk, ts in run(LISTED_SQL[vendor]) if ts is not None}
+        except Exception as e:
+            logger.warning(f"Snapshot coverage: {vendor} collection times unavailable: {e}")
+            return {}
+
+    def judged(vendor: str, tk: str, last, created, times: Dict[str, datetime], **kw) -> tuple:
+        """rate() at the array's last listing. A listing older than stale_h is not trusted
+        and the clock applies, so a stalled collection still surfaces."""
+        seen = times.get(tk)
+        if seen and timedelta(0) <= now - seen <= timedelta(hours=stale_h):
+            return rate(vendor, last, created, seen, stale_h, basis=LISTED_BASIS, **kw), seen
+        return rate(vendor, last, created, now, stale_h, **kw), seen
+
     def add(vendor, tk, volume, match_key, level_reason, last_snap, snaps, policy=None,
             size=None, extra=None):
         level, reason = level_reason
@@ -291,14 +324,17 @@ def _collect() -> dict:
             sources[name] = "unavailable"
 
     def pure():
+        times = listed("pure")
         for tk, vol, prov, last, n, groups, scheduled, freq_ms, created in run(PURE_SQL):
             last, created = _aware(last), _aware(created)
             freq_h = float(freq_ms) / 3_600_000 if freq_ms else None
             policy = groups or None
             if policy and scheduled and freq_h:
                 policy = f"{groups} (every {age_text(freq_h)})"
-            add("pure", tk, vol, (vol or "").lower(),
-                rate("pure", last, created, now, stale_h, bool(scheduled), freq_h, groups), last, n, policy, prov)
+            lr, seen = judged("pure", tk, last, created, times, scheduled=bool(scheduled), freq_h=freq_h,
+                              groups=groups)
+            add("pure", tk, vol, (vol or "").lower(), lr, last, n, policy, prov,
+                extra={"collected_at": iso_utc(seen)})
 
     def ontap():
         for tk, svm, vol, size, policy, arp, created in run(ONTAP_SQL):
@@ -307,18 +343,23 @@ def _collect() -> dict:
                 None, 0, policy, size, {"anti_ransomware": arp})
 
     def hpe():
+        times = listed("hpe")
         for tk, name, last, n, rcopy, created in run(HPE_SQL):
             last = _aware(last)
-            add("hpe", tk, name, (name or "").lower(), rate("hpe", last, _aware(created), now, stale_h), last, n,
-                f"Remote copy {rcopy}" if rcopy else None)
+            lr, seen = judged("hpe", tk, last, _aware(created), times)
+            add("hpe", tk, name, (name or "").lower(), lr, last, n,
+                f"Remote copy {rcopy}" if rcopy else None, extra={"collected_at": iso_utc(seen)})
 
     def hitachi():
+        times = listed("hitachi")
         for tk, ldev, label, last, n in run(HITACHI_SQL):
             last = _aware(last)
             name = f"LDEV:{int(ldev):05d}" + (f" ({label})" if label else "")
-            add("hitachi", tk, name, int(ldev), rate("hitachi", last, None, now, stale_h), last, n)
+            lr, seen = judged("hitachi", tk, last, None, times)
+            add("hitachi", tk, name, int(ldev), lr, last, n, extra={"collected_at": iso_utc(seen)})
 
     def zfs():
+        times = listed("zfs")
         snaps: Dict[tuple, tuple] = {}
         for tk, pool, project, level, share, last, n in run(ZFS_SNAP_SQL):
             snaps[(tk, pool, project, level, share if level == "filesystem" else "")] = (_aware(last), int(n or 0))
@@ -328,13 +369,16 @@ def _collect() -> dict:
             last = max(filter(None, [own[0], proj[0]]), default=None)
             via = "project" if proj[0] and (not own[0] or proj[0] >= own[0]) else "share" if own[0] else None
             name = f"{project}/{fs}"
-            add("oracle", tk, name, name.lower(), rate("zfs", last, _aware(created), now, stale_h), last,
-                own[1] + proj[1], "Project snapshots" if via == "project" else None, quota)
+            lr, seen = judged("zfs", tk, last, _aware(created), times)
+            add("oracle", tk, name, name.lower(), lr, last, own[1] + proj[1],
+                "Project snapshots" if via == "project" else None, quota, {"collected_at": iso_utc(seen)})
 
     def unity():
+        times = listed("unity")
         for tk, name, last, n in run(UNITY_SQL):
             last = _aware(last)
-            add("dell", tk, f"fs:{name}", f"fs:{name}".lower(), rate("unity", last, None, now, stale_h), last, n)
+            lr, seen = judged("unity", tk, last, None, times)
+            add("dell", tk, f"fs:{name}", f"fs:{name}".lower(), lr, last, n, extra={"collected_at": iso_utc(seen)})
 
     for name, fn in (("pure", pure), ("netapp", ontap), ("hpe", hpe), ("hitachi", hitachi),
                      ("oracle", zfs), ("dell", unity)):
