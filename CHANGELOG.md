@@ -295,6 +295,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Backups in Overview's Needs attention** (#172). Backups failing three days running with no
+  incident raised show as a critical item, ranked just after full arrays, because nobody is working
+  on them (7 on dev today). Backup disk libraries near full or filling fast show too (none flagged
+  today). Each item opens Backup → Trends scrolled to its table (`?tab=trends&focus=failing`).
 - **Snapshot coverage page** (#169). Storage → **Snapshot coverage** answers which volumes have
   no working snapshots, and which applications (and SOX systems) run on them, across Pure,
   NetApp, HPE, Hitachi, Oracle ZFS and Dell Unity (storage-ops platform tables, Postgres only).

@@ -41,6 +41,7 @@ export default function Dashboard() {
   const sanQ = useQuery({ queryKey: ['san-summary'], queryFn: sanApi.summary, staleTime: 5 * 60_000, retry: false })
   const invQ = useQuery({ queryKey: ['inventory-summary'], queryFn: inventoryApi.summary, staleTime: 5 * 60_000, retry: false })
   const protQ = useQuery({ queryKey: ['protection-summary'], queryFn: protectionApi.summary, staleTime: 5 * 60_000, retry: false })
+  const bkInsQ = useQuery({ queryKey: ['backup', 'insights'], queryFn: backupApi.insights, staleTime: 10 * 60_000, retry: false })
   const [exporting, setExporting] = useState(false)
 
   const fleet = fleetQ.data, rows = rowsQ.data
@@ -92,7 +93,8 @@ export default function Dashboard() {
       <div className="flex flex-wrap gap-3.5">
         <CapacityChart trend={trendQ.data} />
         <NeedsAttention fleet={fleet} rows={rows} lifecycle={lifeQ.data} pure1={pure1Q.data} reach={reach} replication={replQ.data}
-          quotas={quotaQ.data} objects={objQ.data} paths={pathQ.data} san={sanQ.data} inventory={invQ.data} protection={protQ.data} />
+          quotas={quotaQ.data} objects={objQ.data} paths={pathQ.data} san={sanQ.data} inventory={invQ.data} protection={protQ.data}
+          backup={bkInsQ.data} />
       </div>
 
       <div className="grid gap-3.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))' }}>
