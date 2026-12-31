@@ -295,6 +295,12 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     time range that was copied.
 
 ### Added
+- **Cloud Volumes ONTAP licence term** (#173). The NetApp collector now reads each cluster's
+  licence packages from ONTAP (`/cluster/licensing/licenses`); the CVO licence end date (the `cloud`
+  package) becomes a lifecycle item, so Overview and the expiring list warn 90 days ahead and go
+  critical inside 30. Capacity gains a **Cloud Volumes ONTAP licences** panel (`GET /lifecycle/cvo`):
+  licence end, nodes, used of usable and provisioned per CVO. Licensed capacity isn't in ONTAP (it is
+  in the NetApp Console's Digital Wallet, which the Console API doesn't yet let ORBITS read).
 - **Backups in Overview's Needs attention** (#172). Backups failing three days running with no
   incident raised show as a critical item, ranked just after full arrays, because nobody is working
   on them (7 on dev today). Backup disk libraries near full or filling fast show too (none flagged

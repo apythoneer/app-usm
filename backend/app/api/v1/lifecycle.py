@@ -3,6 +3,8 @@ Lifecycle API — what is about to expire across the fleet.
 
   GET /lifecycle/expiring   licences, support contracts, certificates and
                             end-of-support dates that have expired or expire soon
+  GET /lifecycle/cvo        Cloud Volumes ONTAP licence term per CVO, next to its
+                            usable / used / provisioned capacity
 
 Sources (all read-only):
   managed_arrays.eosl_date / maint_end_date   synced nightly from DimStorageFinance
@@ -13,6 +15,9 @@ Sources (all read-only):
   pure1_subscriptions / pure1_licenses /      Pure1 subscription and licence end dates;
   pure1_assets (services/pure1.py, daily)     per-array support contracts that end on a
                                               different date than the array's subscription
+  hardware_inventory.inventory["licenses"]    ONTAP licence packages per cluster, written by
+                                              the NetApp metrics collector; the CVO licence
+                                              term is the `cloud` package's expiry
 The stormart tables belong to the storage-ops collection platform (loaded daily,
 SCD2: only `is_current AND NOT is_deleted` rows). They are read only on Postgres;
 on SQL Server just the managed_arrays dates are returned.
@@ -24,6 +29,7 @@ several certificates with the same name only the newest counts (older copies
 stay behind after a renewal).
 """
 
+import json
 import logging
 import threading
 import time
@@ -144,6 +150,47 @@ def _pure1_items(now: datetime, by_lower: Dict[str, str], sources: Dict[str, str
     return out
 
 
+CVO_PACKAGE = "cloud"
+REPORTING_HOURS = 24
+
+
+def _ontap_licences(sources: Dict[str, str]) -> List[tuple]:
+    """(array_name, collected_at, licences) from the NetApp collector's inventory
+    documents. Arrays collected by an older collector have no "licenses" key."""
+    schema = get_settings().db_schema
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(f"SELECT array_name, inventory, collected_at FROM {schema}.hardware_inventory "
+                        f"WHERE vendor = 'netapp'")
+            rows = cur.fetchall()
+    except Exception as e:
+        logger.warning(f"lifecycle source ontap_licences failed: {e}")
+        sources["ontap_licences"] = f"failed: {type(e).__name__}"
+        return []
+    out = []
+    for name, inv, at in rows:
+        try:
+            lic = (json.loads(inv) if isinstance(inv, str) else inv or {}).get("licenses")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(lic, list):
+            out.append((name, at, [x for x in lic if isinstance(x, dict)]))
+    sources["ontap_licences"] = "ok"
+    return out
+
+
+def _licence_label(pkg: dict) -> str:
+    return "CVO licence" if pkg.get("package") == CVO_PACKAGE else f"ONTAP licence: {pkg.get('package')}"
+
+
+def _licence_detail(pkg: dict) -> str:
+    n = pkg.get("entries") or 0
+    bits = [f"{n} node{'' if n == 1 else 's'}" if pkg.get("scope") == "node" else (pkg.get("scope") or "cluster")]
+    if pkg.get("evaluation"):
+        bits.append("evaluation")
+    return " · ".join(bits + ["read from ONTAP"])
+
+
 def _collect() -> dict:
     now = datetime.now(timezone.utc)
     schema = get_settings().db_schema
@@ -163,6 +210,17 @@ def _collect() -> dict:
             if it:
                 items.append(it)
     sources["inventory"] = "ok"
+
+    # ONTAP licence terms (CVO licence first of all), from the collector's inventory.
+    for name, _at, lic in _ontap_licences(sources):
+        arr = by_lower.get(str(name).lower())
+        if not arr:
+            continue          # disabled or removed array
+        for pkg in lic:
+            it = _item("license", "netapp", arr, arr, _licence_label(pkg), _licence_detail(pkg),
+                       pkg.get("expires"), now)
+            if it:
+                items.append(it)
 
     if is_postgres():
         def mapped(target_key: str) -> Optional[str]:
@@ -229,6 +287,95 @@ def _collect() -> dict:
     counts = {lvl: sum(1 for i in items if i["level"] == lvl) for lvl in order}
     return {"generated_at": iso_utc(now), "horizon_days": HORIZON_DAYS, "critical_days": CRITICAL_DAYS,
             "counts": counts, "sources": sources, "items": items}
+
+
+def _level(days: Optional[int]) -> Optional[str]:
+    if days is None:
+        return None
+    return "expired" if days < 0 else "critical" if days <= CRITICAL_DAYS else \
+        "warning" if days <= HORIZON_DAYS["license"] else "ok"
+
+
+def _cvo_collect() -> dict:
+    """Every CVO (model CVO, or a `cloud` licence package) with its licence term and
+    capacity. Licensed capacity is not in ONTAP (it lives in the NetApp Console's
+    digital wallet), so consumption here is the CVO's own usable / used / provisioned."""
+    now = datetime.now(timezone.utc)
+    schema = get_settings().db_schema
+    sources: Dict[str, str] = {}
+    with get_db_cursor() as cur:
+        cur.execute(f"SELECT array_name, group_label, model, enabled FROM {schema}.managed_arrays "
+                    f"WHERE vendor = 'netapp'")
+        arrays = cur.fetchall()
+        cur.execute(f"SELECT array_name, capacity_total, capacity_used, health_checked_at "
+                    f"FROM {schema}.metrics_current WHERE vendor = 'netapp'")
+        metrics = {str(r[0]).lower(): r for r in cur.fetchall()}
+        cur.execute(f"SELECT array_name, SUM(size) FROM {schema}.volumes_cache "
+                    f"WHERE vendor = 'netapp' GROUP BY array_name")
+        prov = {str(r[0]).lower(): r[1] for r in cur.fetchall()}
+    lic = {str(n).lower(): (at, l) for n, at, l in _ontap_licences(sources)}
+
+    def tib3(v):   # CVOs can be a few GiB: finer than _tib's 0.1 TiB
+        return round(float(v) / TIB, 3) if v is not None else None
+
+    items = []
+    for name, site, model, enabled in arrays:
+        key = str(name).lower()
+        at, pkgs = lic.get(key, (None, []))
+        cloud = next((p for p in pkgs if p.get("package") == CVO_PACKAGE), None)
+        if (model or "").strip().upper() != "CVO" and not cloud:
+            continue
+        exp = _as_dt(cloud.get("expires")) if cloud else None
+        days = int((exp - now).total_seconds() // 86400) if exp else None
+        m = metrics.get(key)
+        usable, used, checked = (m[1], m[2], _as_dt(m[3])) if m else (None, None, None)
+        p = prov.get(key)
+        pct = lambda v: round(float(v) / float(usable) * 100, 1) if v is not None and usable else None
+        items.append({
+            "array_name": name, "site": site, "enabled": bool(enabled),
+            "licence": {
+                "expires_at": iso_utc(exp), "days_left": days, "level": _level(days),
+                "nodes": cloud.get("entries") if cloud else None,
+                "evaluation": bool(cloud.get("evaluation")) if cloud else False,
+                "state": cloud.get("state") if cloud else None,
+                "features": sorted(x.get("package") for x in pkgs if x.get("package") not in (None, CVO_PACKAGE)
+                                   and x.get("active") is not False),
+                "seen_at": iso_utc(at),
+            } if cloud else None,
+            "usable_tib": tib3(usable), "used_tib": tib3(used), "provisioned_tib": tib3(p),
+            "used_pct": pct(used), "provisioned_pct": pct(p),
+            "reporting": bool(checked and (now - checked).total_seconds() <= REPORTING_HOURS * 3600),
+            "checked_at": iso_utc(checked),
+        })
+    rank = {"expired": 0, "critical": 1, "warning": 2, "ok": 3, None: 4}
+    items.sort(key=lambda i: (not i["enabled"], rank[(i["licence"] or {}).get("level")],
+                              (i["licence"] or {}).get("days_left") or 10 ** 6, str(i["array_name"]).lower()))
+    live = [i for i in items if i["enabled"]]
+    counts = {lvl: sum(1 for i in live if (i["licence"] or {}).get("level") == lvl)
+              for lvl in ("expired", "critical", "warning", "ok")}
+    counts["unknown"] = sum(1 for i in live if not i["licence"])
+    tot = lambda k: round(sum(i[k] or 0 for i in live), 3)
+    return {"generated_at": iso_utc(now), "critical_days": CRITICAL_DAYS, "warn_days": HORIZON_DAYS["license"],
+            "counts": counts, "totals": {"usable_tib": tot("usable_tib"), "used_tib": tot("used_tib"),
+                                         "provisioned_tib": tot("provisioned_tib")},
+            "sources": sources, "items": items}
+
+
+@router.get("/cvo")
+async def cvo_licensing():
+    """CVO licence term per CVO (from ONTAP) with its usable / used / provisioned capacity."""
+    now = time.monotonic()
+    with _lock:
+        hit = _cache.get("cvo")
+    if hit and now - hit[0] < 600:
+        return hit[1]
+    try:
+        data = await run_in_threadpool(_cvo_collect)
+    except Exception as e:
+        raise HTTPException(502, f"CVO licence query failed: {type(e).__name__}: {str(e)[:200]}")
+    with _lock:
+        _cache["cvo"] = (now, data)
+    return data
 
 
 @router.get("/pure1")

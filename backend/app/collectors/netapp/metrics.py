@@ -13,7 +13,7 @@ from app.collectors.base import BaseCollector, CollectorResult
 from app.collectors.registry import CollectorRegistry
 from app.collectors.netapp.client import NetAppClient
 from app.collectors.health_rules import ontap_health
-from app.collectors.hardware_rules import ontap_inventory
+from app.collectors.hardware_rules import ontap_inventory, ontap_licenses
 from app.db.session import get_db_cursor, update_extended_metrics
 from app.core.config import get_settings
 from app.schemas.array import ArrayConfig
@@ -255,6 +255,12 @@ class NetAppMetricsCollector(BaseCollector):
         if metrics.get("cluster_uuid") and isinstance(metrics["hardware"], dict):
             metrics["hardware"]["cluster"] = {"uuid": metrics["cluster_uuid"],
                                               "name": metrics.get("cluster_name")}
+        # Licence packages and terms (the CVO licence end date lives here; the platform
+        # tables drop it). A failed call leaves the key out rather than storing [].
+        lic = self.client.get("cluster/licensing/licenses", params={
+            "fields": "name,scope,state,licenses", "max_records": "200"})
+        if lic is not None and isinstance(metrics["hardware"], dict):
+            metrics["hardware"]["licenses"] = ontap_licenses(lic)
 
         return metrics
 
