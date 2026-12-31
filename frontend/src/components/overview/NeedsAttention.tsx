@@ -135,6 +135,19 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
     })
   }
 
+  // Open critical switch / filer hardware events with no monitored array behind them (those with
+  // arrays are already in the fabric item above).
+  const hwCrit = (san?.hardware?.critical ?? []).filter((e) => !e.arrays.length)
+  if (hwCrit.length) {
+    const w = hwCrit[0]
+    items.push({
+      rank: 31, status: 'critical', label: 'Critical',
+      title: hwCrit.length === 1 ? <>{w.title} on {w.system}</> : <>{hwCrit.length} critical hardware events on switches and filers</>,
+      sub: `${hwCrit.length > 1 ? `${w.title} on ${w.system} · ` : ''}${w.detail || w.component || ''}${w.first_seen ? ` · since ${fmtDay(w.first_seen)}` : ''}`,
+      go: () => navigate('/alerts?scope=hardware&severity=critical'),
+    })
+  }
+
   // Snapshot schedules that stopped producing snapshots; SOX volumes with no snapshot protection.
   if (protection?.available && protection.counts.critical) {
     const w = protection.worst[0]

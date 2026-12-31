@@ -2,9 +2,12 @@
 SAN fabric API: which switch ports carry ORBITS hosts and arrays, and which fabric problems
 affect them.
 
-  GET /san/summary          alert counts, fabric coverage of ORBITS WWNs, the worst alerts
+  GET /san/summary          alert counts, fabric coverage of ORBITS WWNs, the worst alerts,
+                            open hardware event counts
   GET /san/alerts           fabric alerts, worst first, each with the ORBITS hosts and arrays
                             logged in behind it; filter by level and kind
+  GET /san/hw-events        switch and 7-Mode filer hardware events, open and recently cleared,
+                            each switch port event with the hosts and arrays behind it
   GET /san/path             one host's SAN path: per WWN, the switch port it is logged into
                             (state, speed, optics), its zones and the array ports zoned with it
 
@@ -15,7 +18,7 @@ Sources (read-only; loaded by the storage-ops collection platform, Postgres only
   brocade_fact_sfp_reading, cisco_fact_transceiver_dom optics (Rx / Tx power)
   brocade_fact_maps_violation                          MAPS rule violations (last 24 h)
   brocade_fact_health                                  switch health (MARGINAL monitors)
-  ops_switch_hw_event                                  open switch hardware events
+  ops_switch_hw_event, ops_bridge_hw_event            switch / 7-Mode filer hardware events
   "HPE_ArrayPort", "HITACHI_ArrayPort", pure_dim_port  array port WWNs
   hitachi_bridge_host_group_wwn                        Hitachi host WWNs (ORBITS has none)
 ORBITS hosts_cache gives the host WWNs for HPE and Pure.
@@ -24,7 +27,8 @@ Alerts: an SFP past its alarm threshold on an Online port with a login is Critic
 its warning threshold Warning (dark ports are skipped: thousands of unused SFPs sit in
 warn). MAPS violations of the last 24 h are Warning, frame loss and Class 3 timeouts
 (dropped frames) Critical; "…CLEAR" rules are skipped. A MARGINAL switch is Warning. Open
-hardware events take their own severity (high = Critical).
+hardware events take their own severity (high = Critical, medium = Warning, info = Info; a shelf
+"information condition" is Info whatever its severity says).
 """
 
 import json
@@ -50,6 +54,10 @@ MAPS_HOURS = 24
 HOSTS_LISTED = 50
 LEVELS = ("critical", "warning")
 CRITICAL_RULES = ("FRAME_LOSS", "C3TXTO")
+HW_DAYS = 90            # cleared hardware events kept for the history view
+HW_LEVELS = ("critical", "warning", "info")
+HW_WORDS = ((r"\bdn\b", "down"), (r"^env\s+", ""), (r"\baggr\b", "aggregate"), (r"\berrdisabled\b", "error-disabled"),
+            (r"^charging\b", "battery charging"))
 
 _cache: Dict[str, tuple] = {}
 _lock = threading.Lock()
@@ -91,10 +99,15 @@ SQL = {
     "health": """SELECT DISTINCT ON (target_key) target_key, health_status, monitors, collected_at
                  FROM stormart.brocade_fact_health WHERE snapshot_date >= CURRENT_DATE - 2
                  ORDER BY target_key, collected_at DESC""",
-    "hw": """SELECT coalesce(vendor, ''), coalesce(system, ''), coalesce(component, ''), coalesce(event, ''),
+    "hw": f"""SELECT coalesce(vendor, ''), coalesce(system, ''), coalesce(component, ''), coalesce(event, ''),
                     coalesce(target_key, ''), coalesce(severity, ''), coalesce(detail, ''), first_seen, last_seen,
-                    occurrences
-             FROM stormart.ops_switch_hw_event WHERE cleared_at IS NULL""",
+                    occurrences, cleared_at
+             FROM stormart.ops_switch_hw_event
+             WHERE cleared_at IS NULL OR last_seen > now() - interval '{HW_DAYS} days'""",
+    "bridge_hw": f"""SELECT coalesce(system, ''), coalesce(site, ''), coalesce(component, ''), coalesce(event, ''),
+                           coalesce(severity, ''), coalesce(detail, ''), first_seen, last_seen, occurrences, cleared_at
+                    FROM stormart.ops_bridge_hw_event
+                    WHERE cleared_at IS NULL OR last_seen > now() - interval '{HW_DAYS} days'""",
     "b_zone": f"""SELECT fabric_wwn, zone_name, member FROM stormart.brocade_bridge_effective_zone_member
                   WHERE {CUR} AND member_type = 'wwn'""",
     "c_zone": f"""SELECT DISTINCT vsan_id, zone_name, member_pwwn FROM stormart.cisco_bridge_zone_member
@@ -181,6 +194,42 @@ def first_value(trig) -> str:
     return re.split(r"(?<=[A-Za-z%])(?=\d)", t)[0]
 
 
+def _epoch(ts: Optional[str]) -> float:
+    """ISO-8601 (as iso_utc writes it) -> epoch seconds; 0 when missing or unparseable."""
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).replace(tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def hw_level(severity: str, detail: str = "") -> str:
+    """Platform severity -> alert level. Shelf 'information condition' events are logged as high
+    but clear within one poll: they are Info."""
+    if "information condition" in (detail or "").lower():
+        return "info"
+    sev = (severity or "").lower()
+    return "critical" if sev in ("high", "critical") else "warning" if sev in ("medium", "warning") else "info"
+
+
+def hw_title(event: str) -> str:
+    """port_errdisabled -> Port errdisabled; 'eem:<ts> module-failure __lcm_module_failure' ->
+    Module failure; 'eem:<ts> SM15_EEM_EVENT_TYPE_INFO __SM15_EEM_POLICY_SERDES_SYNC' -> Sm15 serdes sync."""
+    ev = (event or "").strip()
+    if ev.lower().startswith("eem:"):
+        parts = ev.split()
+        name = next((p for p in parts[1:] if ":" not in p and not p.startswith("__")
+                     and "EEM_EVENT_TYPE" not in p.upper()), None)
+        if name is None:
+            tail = next((p for p in reversed(parts) if p.startswith("__")), parts[-1])
+            name = re.sub(r"EEM_(POLICY_)?", "", tail.lstrip("_"), flags=re.I)
+        ev = name
+    ev = re.sub(r"[_\-]+", " ", ev).strip().lower()
+    for pat, sub in HW_WORDS:
+        ev = re.sub(pat, sub, ev)
+    ev = ev.strip()
+    return ev[:1].upper() + ev[1:] if ev else "Hardware event"
+
+
 def _collect() -> dict:
     now = datetime.now(timezone.utc)
     st = get_settings()
@@ -257,7 +306,8 @@ def _collect() -> dict:
     for tk, ref, state, speed, pname in run("b_port"):
         ports[(tk, ref)] = {"state": state or None, "speed": speed or None, "name": pname or None}
     for tk, ifc, status, speed, desc in run("c_port"):
-        ports[(tk, ifc)] = {"state": status or None, "speed": speed or None, "name": desc or None}
+        ports[(tk, ifc)] = {"state": status or None, "speed": speed or None,
+                            "name": desc if desc and desc.strip("- ") else None}   # NX-OS shows "--" for none
 
     logins: Dict[str, List[dict]] = {}              # wwn -> where it is logged in
     on_port: Dict[Tuple[str, str], List[str]] = {}  # (switch, port) -> wwns
@@ -336,13 +386,43 @@ def _collect() -> dict:
         alert("warning", "switch_health", tk, None, "Switch health MARGINAL",
               ("Marginal: " + ", ".join(bad)) if bad else "Switch reports MARGINAL", col, on_switch.get(tk, set()))
 
-    for vendor, system, comp, event, tk, sev, detail, first, last, occ in run("hw"):
+    # Hardware events: open ones are fabric alerts; open and recently cleared ones form the history.
+    hw_events: List[dict] = []
+    for vendor, system, comp, event, tk, sev, detail, first, last, occ, cleared in run("hw"):
         tk = tk or f"{vendor}:{system}".lower()
         is_port = bool(re.match(r"^(fc|eth)?\d+/\d+$", comp or ""))
         wwns = on_port.get((tk, comp), []) if is_port else on_switch.get(tk, set())
-        alert("critical" if sev.lower() in ("high", "critical") else "warning", "hw_event", tk,
-              comp if is_port else None, (event or "hardware event").replace("_", " ").capitalize(),
-              detail or comp, last, wwns, first_seen=iso_utc(first), component=comp)
+        lvl, title = hw_level(sev, detail), hw_title(event)
+        if cleared is None and lvl in LEVELS:
+            alert(lvl, "hw_event", tk, comp if is_port else None, title,
+                  detail or comp, last, wwns, first_seen=iso_utc(first), component=comp)
+        s = sw(tk)
+        # Port events: who is behind that port. Switch-wide events name the arrays only.
+        aff = affected(wwns) if is_port or cleared is None else {"hosts": [], "hosts_total": 0,
+                                                                  "array_ports": [], "arrays": []}
+        hw_events.append({
+            "id": f"switch|{tk}|{comp}|{event}|{iso_utc(first)}", "source": "switch", "level": lvl,
+            "system": s["name"], "system_key": tk, "vendor": s["vendor"] or vendor or None, "site": s["site"],
+            "component": comp or None, "port": comp if is_port else None,
+            "port_name": (ports.get((tk, comp)) or {}).get("name") if is_port else None,
+            "title": title, "severity": sev or None, "detail": detail or None,
+            "first_seen": iso_utc(first), "last_seen": iso_utc(last), "cleared_at": iso_utc(cleared),
+            "active": cleared is None, "occurrences": int(occ or 1), "monitored": None,
+            # EEM entries are one-off switch log lines: the platform clears them when it reads them.
+            "log_event": (event or "").lower().startswith("eem:"),
+            "arrays": aff["arrays"], "hosts": aff["hosts"], "hosts_total": aff["hosts_total"]})
+    for system, site, comp, event, sev, detail, first, last, occ, cleared in run("bridge_hw"):
+        comp = re.sub(r"\s+is$", "", comp or "")          # "NVRAM6-battery-1 is" (parsed from "... is charging")
+        hw_events.append({
+            "id": f"filer|{system}|{comp}|{event}|{iso_utc(first)}", "source": "filer",
+            "level": hw_level(sev, detail), "system": orbits(system) or system, "system_key": system,
+            "vendor": "netapp", "site": site or None, "component": comp or None, "port": None, "port_name": None,
+            "title": hw_title(event), "severity": sev or None, "detail": detail or None,
+            "first_seen": iso_utc(first), "last_seen": iso_utc(last), "cleared_at": iso_utc(cleared),
+            "active": cleared is None, "occurrences": int(occ or 1), "monitored": orbits(system) is not None,
+            "log_event": False,
+            "arrays": [], "hosts": [], "hosts_total": 0})
+    hw_events.sort(key=lambda e: (not e["active"], HW_LEVELS.index(e["level"]), -_epoch(e["last_seen"])))
 
     alerts.sort(key=lambda a: (LEVELS.index(a["level"]), -len(a["arrays"]), -a["hosts_total"], a["switch"], a["port"] or ""))
 
@@ -404,6 +484,15 @@ def _collect() -> dict:
         "sources": sources,
         "alerts": alerts,
         "host_issues": host_issues,
+        "hw_events": hw_events,
+        "hardware": {
+            "open": {lv: sum(1 for e in hw_events if e["active"] and e["level"] == lv) for lv in HW_LEVELS},
+            # Open critical events on switches and monitored filers, for Overview's Needs attention.
+            "critical": [{k: e[k] for k in ("source", "system", "component", "port", "title", "detail", "first_seen",
+                                             "arrays", "hosts_total")}
+                         for e in hw_events if e["active"] and e["level"] == "critical"
+                         and (e["source"] == "switch" or e["monitored"])][:5],
+        },
         # Kept for /san/path; never returned whole.
         "_idx": {"host_wwns": host_wwns, "logins": logins, "switches": switches, "ports": ports, "optics": optics,
                  "zones_of": zones_of, "members": members, "array_by_wwn": array_by_wwn, "host_by_wwn": host_by_wwn,
@@ -479,7 +568,8 @@ async def _data() -> dict:
     return data
 
 
-_SUMMARY_KEYS = ("generated_at", "counts", "by_kind", "switches", "coverage", "affected", "maps_hours", "sources")
+_SUMMARY_KEYS = ("generated_at", "counts", "by_kind", "switches", "coverage", "affected", "maps_hours", "sources",
+                 "hardware")
 
 
 @router.get("/summary")
@@ -510,6 +600,37 @@ async def san_alerts(level: Optional[str] = Query(None, pattern="^(critical|warn
                  or any(ql in x.lower() for x in a["arrays"])
                  or any(ql in h["host_name"].lower() for h in a["hosts"])]
     return {k: d[k] for k in _SUMMARY_KEYS} | {"total": len(items), "items": items}
+
+
+@router.get("/hw-events")
+async def san_hw_events(status: str = Query("active", pattern="^(active|resolved|all)$"),
+                        level: Optional[str] = Query(None, pattern="^(critical|warning|info)$"),
+                        source: Optional[str] = Query(None, pattern="^(switch|filer)$"),
+                        days: int = Query(30, ge=1, le=HW_DAYS),
+                        q: Optional[str] = Query(None, max_length=128)):
+    """Switch and 7-Mode filer hardware events. status: active (open), resolved (cleared within
+    `days`) or all (open plus cleared within `days`); level; source; q: system / component /
+    event / array text. Off Postgres: {"available": false}."""
+    if not is_postgres():
+        return {"available": False, "total": 0, "items": [], "counts": {}}
+    d = await _data()
+    since = datetime.now(timezone.utc).timestamp() - days * 86400
+
+    pool = [e for e in d["hw_events"] if e["active"] or _epoch(e["cleared_at"] or e["last_seen"]) >= since]
+    if source:
+        pool = [e for e in pool if e["source"] == source]
+    counts = {"active": {lv: sum(1 for e in pool if e["active"] and e["level"] == lv) for lv in HW_LEVELS},
+              "resolved": sum(1 for e in pool if not e["active"])}
+    items = [e for e in pool if status == "all" or e["active"] == (status == "active")]
+    if level:
+        items = [e for e in items if e["level"] == level]
+    if q:
+        ql = q.lower()
+        items = [e for e in items if any(ql in (e[k] or "").lower() for k in ("system", "component", "title", "detail"))
+                 or any(ql in x.lower() for x in e["arrays"])]
+    return {"available": True, "generated_at": d["generated_at"], "days": days,
+            "sources": {k: d["sources"].get(k) for k in ("hw", "bridge_hw")},
+            "counts": counts, "total": len(items), "items": items}
 
 
 @router.get("/hosts")
