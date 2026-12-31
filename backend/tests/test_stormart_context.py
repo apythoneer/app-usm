@@ -254,7 +254,9 @@ def test_lifecycle_source_failure_is_isolated():
 
 def test_lifecycle_off_postgres_uses_inventory_only():
     out = _lifecycle(BASE, postgres=False)
-    assert set(out["sources"]) == {"inventory"} and {i["kind"] for i in out["items"]} <= {"eosl", "maintenance"}
+    # ORBITS' own tables only: inventory dates and the collector's ONTAP licences, no stormart
+    assert set(out["sources"]) == {"inventory", "ontap_licences"}
+    assert {i["kind"] for i in out["items"]} <= {"eosl", "maintenance"}
 
 
 if __name__ == "__main__":

@@ -615,3 +615,33 @@ def storagegrid_inventory(node_health=None) -> dict:
                     sorted(c, key=lambda x: (x.get("attrs", {}).get("role", ""), x["name"])))
               for s, c in sorted(sites.items())]
     return inventory("storagegrid", groups)
+
+
+def ontap_licenses(payload) -> List[dict]:
+    """ONTAP /cluster/licensing/licenses -> one compact entry per licence package.
+
+    Kept with the hardware inventory document (``inventory["licenses"]``) so the
+    lifecycle API can see licence terms the platform tables drop. For Cloud
+    Volumes ONTAP the ``cloud`` package (node scope) carries the CVO licence term
+    in ``expiry_time``; feature packages on legacy keys have no expiry. Serial
+    numbers, owners and host ids are left out. None (call failed) -> [].
+    """
+    out: List[dict] = []
+    for p in _records(payload, "records") or []:
+        entries = [e for e in (p.get("licenses") or []) if isinstance(e, dict)]
+        expiries = sorted(str(e["expiry_time"]) for e in entries if e.get("expiry_time"))
+        caps = [((e.get("capacity") or {}).get("maximum_size")) for e in entries]
+        caps = [c for c in caps if isinstance(c, (int, float))]
+        installed = next((e.get("installed_license") for e in entries if e.get("installed_license")), None)
+        out.append({
+            "package": p.get("name"),
+            "scope": p.get("scope"),
+            "state": p.get("state"),
+            "entries": len(entries),
+            "active": all(e.get("active", True) for e in entries) if entries else None,
+            "evaluation": any(e.get("evaluation") for e in entries),
+            "expires": expiries[0] if expiries else None,     # earliest node's term
+            "max_bytes": max(caps) if caps else None,
+            "installed": installed,
+        })
+    return out

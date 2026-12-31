@@ -77,7 +77,43 @@ export interface Pure1Response {
   note: string
 }
 
+/** One Cloud Volumes ONTAP system (GET /lifecycle/cvo). The licence term is read from
+ *  ONTAP by the collector; licensed capacity isn't in ONTAP, so capacity is the CVO's own. */
+export interface CvoLicence {
+  array_name: string
+  site: string | null
+  enabled: boolean
+  licence: {
+    expires_at: string | null
+    days_left: number | null
+    level: 'expired' | 'critical' | 'warning' | 'ok' | null
+    nodes: number | null
+    evaluation: boolean
+    state: string | null
+    features: string[]
+    seen_at: string | null
+  } | null
+  usable_tib: number | null
+  used_tib: number | null
+  provisioned_tib: number | null
+  used_pct: number | null
+  provisioned_pct: number | null
+  reporting: boolean
+  checked_at: string | null
+}
+
+export interface CvoResponse {
+  generated_at: string
+  critical_days: number
+  warn_days: number
+  counts: { expired: number; critical: number; warning: number; ok: number; unknown: number }
+  totals: { usable_tib: number; used_tib: number; provisioned_tib: number }
+  sources: Record<string, string>
+  items: CvoLicence[]
+}
+
 export const lifecycleApi = {
   expiring: () => apiClient.get<LifecycleResponse>('/lifecycle/expiring', { timeout: 60_000 }).then((r) => r.data),
   pure1: () => apiClient.get<Pure1Response>('/lifecycle/pure1').then((r) => r.data),
+  cvo: () => apiClient.get<CvoResponse>('/lifecycle/cvo').then((r) => r.data),
 }

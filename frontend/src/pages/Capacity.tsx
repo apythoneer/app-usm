@@ -26,6 +26,7 @@ import {
 } from '@/utils/capacity'
 import CapacityReserveInfo from '@/components/common/CapacityReserveInfo'
 import Pure1LicensesPanel from '@/components/lifecycle/Pure1LicensesPanel'
+import CvoLicensesPanel from '@/components/lifecycle/CvoLicensesPanel'
 import LongHistoryPanel from '@/components/capacity/LongHistoryPanel'
 
 
@@ -1089,6 +1090,7 @@ export default function Capacity() {
           {!!fleet.eol_arrays && <EolNotice fleet={fleet} />}
 
           <Pure1LicensesPanel />
+          <CvoLicensesPanel />
 
           {/* ── Capacity Trends ─────────────────────────────────────────── */}
           <FleetGrowthSummary />
