@@ -21,15 +21,10 @@ const LABEL: Record<StatusKey, string> = { critical: 'Critical', warning: 'Warni
 
 /** Overview: the few things to act on today, merged from lifecycle dates, full arrays,
  *  alerts, licences and collector reach, most urgent first. */
-export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, san }: {
+export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, paths, san, inventory }: {
   fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
-  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; san?: SanSummary
-export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, inventory }: {
-  fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
-  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; inventory?: InventorySummary
-export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, replication, quotas, objects, paths }: {
-  fleet?: FleetStats; rows?: ArrayTableRow[]; lifecycle?: LifecycleResponse; pure1?: Pure1Response; reach: CollectorReach[]
-  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse; paths?: PathsSummary
+  replication?: ReplicationResponse; quotas?: QuotaSummary; objects?: ObjectStorageResponse
+  paths?: PathsSummary; san?: SanSummary; inventory?: InventorySummary
 }) {
   const navigate = useNavigate()
   const items: Item[] = []
@@ -134,6 +129,9 @@ export default function NeedsAttention({ fleet, rows, lifecycle, pure1, reach, r
       title: <>{w.title} on {w.switch}{w.port ? ` ${w.port}` : ''}</>,
       sub: `Serves ${w.arrays.slice(0, 3).join(', ')}${w.arrays.length > 3 ? ` +${w.arrays.length - 3}` : ''}${w.hosts_total ? ` · ${w.hosts_total} host${w.hosts_total === 1 ? '' : 's'}` : ''} · ${w.detail}`,
       go: () => navigate('/san?view=critical'),
+    })
+  }
+
   // Arrays whose own collector zone can't reach them although another runner can (fix: move zone).
   const wz = (inventory?.worst ?? []).filter((w) => w.wrong_zone)
   if (inventory?.wrong_zone) {

@@ -1,8 +1,6 @@
 import {
   LayoutDashboard, Server, Layers, Monitor, Bell, LineChart, Gauge, Settings,
-  Sparkles, Archive, ArrowRightLeft, FolderTree, Boxes, Network, type LucideIcon,
-  Sparkles, Archive, ArrowRightLeft, FolderTree, Boxes, Radar, type LucideIcon,
-  Sparkles, Archive, ArrowRightLeft, FolderTree, Boxes, Cable, type LucideIcon,
+  Sparkles, Archive, ArrowRightLeft, FolderTree, Boxes, Cable, Network, Radar, type LucideIcon,
 } from 'lucide-react'
 
 /** Page list, also used by the search box and the top bar's breadcrumb. */

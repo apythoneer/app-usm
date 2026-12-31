@@ -4,9 +4,8 @@ Main API v1 router — assembles all sub-routers.
 
 from fastapi import APIRouter
 
-from app.api.v1 import arrays, volumes, hosts, alerts, analytics, scheduler, settings, chat, backup, lifecycle, replication, quotas, object_storage, san
-from app.api.v1 import arrays, volumes, hosts, alerts, analytics, scheduler, settings, chat, backup, lifecycle, replication, quotas, object_storage, inventory_health
-from app.api.v1 import arrays, volumes, hosts, alerts, analytics, scheduler, settings, chat, backup, lifecycle, replication, quotas, object_storage, paths
+from app.api.v1 import (arrays, volumes, hosts, alerts, analytics, scheduler, settings, chat, backup, lifecycle,
+                        replication, quotas, object_storage, paths, san, inventory_health)
 
 router = APIRouter()
 

@@ -254,6 +254,7 @@ function ArrayDrawer({ a, row, reserve, onClose }: { a: FleetArray; row?: ArrayT
       <button onClick={() => navigate(`/san?view=all&q=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400 text-right"
               style={{ color: sanCrit ? '#f06a6b' : '#fbb315' }} title={sanA.slice(0, 3).map((x) => `${x.title} (${x.switch}${x.port ? ' ' + x.port : ''})`).join('; ')}>
         {sanA.length} fabric alert{sanA.length === 1 ? '' : 's'}{sanCrit ? ` · ${sanCrit} critical` : ''}
+      </button>)] as [string, React.ReactNode]] : []),
     ...(ri && ri.verdict !== 'unprobed' ? [['Network reach', (
       <button onClick={() => navigate(`/inventory?view=all&q=${encodeURIComponent(a.name)}`)} className="hover:text-brand-400 text-right"
               style={ri.reach_level === 'critical' ? { color: '#f06a6b' } : undefined} title={ri.reason}>
