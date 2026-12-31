@@ -89,9 +89,8 @@ export default function Dashboard() {
 
       <div className="flex flex-wrap gap-3.5">
         <CapacityChart trend={trendQ.data} />
-        <NeedsAttention fleet={fleet} rows={rows} lifecycle={lifeQ.data} pure1={pure1Q.data} reach={reach} replication={replQ.data} quotas={quotaQ.data} objects={objQ.data} san={sanQ.data} />
-        <NeedsAttention fleet={fleet} rows={rows} lifecycle={lifeQ.data} pure1={pure1Q.data} reach={reach} replication={replQ.data} quotas={quotaQ.data} objects={objQ.data} inventory={invQ.data} />
-        <NeedsAttention fleet={fleet} rows={rows} lifecycle={lifeQ.data} pure1={pure1Q.data} reach={reach} replication={replQ.data} quotas={quotaQ.data} objects={objQ.data} paths={pathQ.data} />
+        <NeedsAttention fleet={fleet} rows={rows} lifecycle={lifeQ.data} pure1={pure1Q.data} reach={reach} replication={replQ.data}
+          quotas={quotaQ.data} objects={objQ.data} paths={pathQ.data} san={sanQ.data} inventory={invQ.data} />
       </div>
 
       <div className="grid gap-3.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))' }}>
